@@ -570,7 +570,9 @@ def describe_model(model, tree_clf, bucket_to_words, num_words=10):
 #     parser.add_argument("--weight-decay", type=float, default=0.0)
 #     parser.add_argument("--seed", type=int, default=42)
 #     parser.add_argument("--device", type=str, default="cpu", choices=["cpu", "cuda"])
-#     args = parser.parse_args()
+#     parser.add_argument("--lr-refit-only", action="store_true",
+                        help="Refit SGD logistic regression with the selected settings and test once")
+    args = parser.parse_args()
 #
 #     set_seed(args.seed)
 #
@@ -666,6 +668,23 @@ def main():
     test_urls = take_items(raw_urls, test_idx)
     y_train, y_val, y_test = y_all[train_idx], y_all[val_idx], y_all[test_idx]
     print("Split sizes: train", len(train_idx), "| val", len(val_idx), "| test", len(test_idx))
+
+    if args.lr_refit_only:
+        refit_idx = np.concatenate((train_idx, val_idx))
+        refit_ids = texts_to_bucket_ids(take_items(texts, refit_idx))
+        test_ids = texts_to_bucket_ids(test_texts)
+        model = NewsClassifier()
+        train_logistic_regression_fixed_epochs(
+            model, refit_ids, y_all[refit_idx], lr=0.3, weight_decay=0.0,
+            epochs=30, batch_size=args.batch_size)
+        predictions = predict_probs(model, test_ids, "lr").argmax(axis=1)
+        metrics = compute_metrics(predictions, y_test)
+        pd.DataFrame([{"model": "Logistic regression (refit)", "set": "test", **metrics}]).to_csv(
+            os.path.join(args.results_dir, "lr_refit_metrics.csv"), index=False)
+        torch.save(model.linear.state_dict(), os.path.join(args.results_dir, "lr_refit_weights.pt"))
+        print(f"Logistic regression (refit): trained on {len(refit_idx)} examples, "
+              f"test accuracy {metrics['accuracy']:.4f} on {len(test_idx)} examples")
+        return
 
     # Every evaluation set as raw urls + labels, so each model can clean them its own way
     eval_sets = {
