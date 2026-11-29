@@ -19,7 +19,6 @@ def _dynamic_import(module_path: str, module_name: str):
 
 
 def _instantiate_model(model_module) -> Any:
-    # Prefer explicit class instantiation to avoid unintended default weight loading
     for cls_name in ["Model", "NewsClassifier"]:
         if hasattr(model_module, cls_name):
             cls = getattr(model_module, cls_name)
@@ -64,9 +63,9 @@ def _load_checkpoint(model: Any, ckpt_path: str | None) -> Any:
         return model
     checkpoint = torch.load(ckpt_path, map_location="cpu")
     if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
-        sd = _normalize_state_dict_keys(checkpoint["state_dict"])  # type: ignore[index]
+        sd = _normalize_state_dict_keys(checkpoint["state_dict"])
     elif isinstance(checkpoint, dict):
-        sd = _normalize_state_dict_keys(checkpoint)  # type: ignore[arg-type]
+        sd = _normalize_state_dict_keys(checkpoint)
     else:
         raise RuntimeError("Checkpoint must be a state_dict or {'state_dict': ...} dictionary.")
     total_loaded = 0
@@ -147,11 +146,6 @@ def accuracy_robust(preds: List[Any], targets: List[Any]) -> float:
 
 
 def _hide_answers(csv_path: str) -> Tuple[List[str], str]:
-    """
-    Mirrors the leaderboard: reads the true labels from each link's website name,
-    then writes a copy of the CSV with the website name removed, which is all
-    your prepare_data gets to see (e.g. /politics/some-headline).
-    """
     import csv
     import tempfile
     from urllib.parse import urlparse
