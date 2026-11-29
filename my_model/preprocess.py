@@ -36,62 +36,13 @@ def _slug_to_text(path: str) -> str:
 
 
 def url_to_text(url: str) -> str:
-    """NEW: turn one link into the text our model reads.
-
-    The text has two parts:
-      1. the words of the headline (the last part of the path), lowercased,
-         with the article ID and all numbers removed
-      2. two "format tokens" that describe the shape of the link:
-           - "segcountK"  : the path has K parts, e.g. /select/shopping/x -> segcount3
-           - "nbcidtoken" : the link ends with an NBC-style article ID
-
-    Example:
-      "/select/shopping/best-gaming-mouse-ncna1294260"
-        -> "best gaming mouse segcount3 nbcidtoken"
-      "/politics/while-pelosi-mulls-political-future"
-        -> "while pelosi mulls political future segcount2"
-
-    Why: the baseline only used the headline words, so it learned TOPICS
-    (shopping = NBC, politics = Fox). In url_train.csv 94% of NBC links are
-    shopping articles, so NBC political news gets labelled Fox. The two format
-    tokens do not depend on the topic.
-    Sources: hand-made feature map for text, L02_Linear_regression.pdf p.58-63
-    and L20_Natural Language Processing Part 2.pdf p.3; cleaning before
-    bag-of-words, L20 p.7; Project_Intro p.16 (section 4.3.1, lowercase and
-    remove special characters).
-
-    Args:
-        url: a full link (training data) or a path without the website name
-             (leaderboard data), e.g. "/politics/some-headline"
-
-    Returns:
-        text: a string of space-separated tokens
-    """
-    parsed = urlparse(url.strip())
-    path = parsed.path
-
-    # Step 1: split the path into its parts, e.g. ["select", "shopping", "best-..."]
-    segments = [seg for seg in path.split("/") if seg]
-    format_tokens = "segcount" + str(len(segments))
-    if len(segments) == 0:
-        return format_tokens
-
-    # Step 2: take the headline part (the last segment) and clean it
-    tail = segments[-1]
-    tail = unquote(html.unescape(tail)).lower()
-    tail = re.sub(r"\.(html?|php|aspx?)$", "", tail)  # drop a file extension if any
-
-    # Step 3: check for an NBC-style article ID, then remove it from the words
-    if re.search(NBC_ID_PATTERN, tail):
-        format_tokens = format_tokens + " nbcidtoken"
-        tail = re.sub(NBC_ID_PATTERN, "", tail)
-
-    # Step 4: keep letters only (removes dashes, digits and punctuation)
-    words = re.sub(r"[^a-z]+", " ", tail).strip()
-
-    # Step 5: words first, then the format tokens
-    text = words + " " + format_tokens
-    return text.strip()
+    path = urlparse(url.strip()).path
+    slug = path.rstrip("/").rsplit("/", 1)[-1]
+    slug = unquote(html.unescape(slug)).lower()
+    slug = re.sub(r"\.(html?|php|aspx?)$", "", slug)
+    words = re.split(r"[-_\s]+", slug)
+    headline = " ".join(word for word in words if not re.search(r"\d", word))
+    return re.sub(r"[^a-z]+", " ", headline).strip()
 
 
 def _label_from_host(netloc: str) -> str:
