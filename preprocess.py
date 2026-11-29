@@ -7,8 +7,6 @@ import re
 from typing import List, Tuple
 from urllib.parse import urlparse, unquote
 
-NBC_NEWS_ID = r"-[a-z]{1,4}\d{3,}$"
-
 # Baseline function
 def _slug_to_text(path: str) -> str:
     # Take last segments, split on -, _, and decode
@@ -26,37 +24,26 @@ def _slug_to_text(path: str) -> str:
 
 
 def _link_to_text(path: str) -> str:
+        # Take last segments, split on -, _, and decode
     segments = [seg for seg in path.split("/") if seg]
-    extra_tag = "pathdepth" + str(len(segments))
-
     if not segments:
-        return extra_tag
-
-    # new head line
+        return ""
     tail = segments[-1]
     tail = tail.split("?")[0]
     tail = tail.split("#")[0]
     tail = tail.rsplit(".", 1)[0]  # drop extension
-
-    # make all letters to lower case
-    tail = tail.lower()
-
-    # Search for NBC news id (ex: ncsl852081, ncpn146，rcna606883，n605931)
-    # 1-4 charaters + 3 or more digits
-    # If there is news ID, tag the data with nbcidtag
-    if re.search(NBC_NEWS_ID, tail):
-        extra_tag = extra_tag + " " + "nbcidtag"
-        # remove the news id
-        tail = re.sub(NBC_NEWS_ID, "", tail)
-
     # Convert html escape characters to characters
     tail = unquote(html.unescape(tail))
+    
+    # remove any word that contains digits
+    words = []
+    for word in tail.split("-"):
+        if not re.search(r"\d", word):
+            words.append(word)
+    text = " ".join(words)
 
-    # Only keep the letters, and remove any extral speace
-    text = re.sub(r"[^a-z]+", " ", tail).strip()
-
-    text = text + " " + extra_tag
     return text.strip()
+
 
 
 def _label_from_host(netloc: str) -> str:
