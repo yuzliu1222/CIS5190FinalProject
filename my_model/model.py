@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Iterable, List, Sequence
+from typing import Iterable, List, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -61,6 +61,20 @@ def texts_to_bucket_ids(texts: Sequence[str], num_buckets: int = NUM_BUCKETS) ->
             ids.append(_hash_token(tok, num_buckets))
         id_lists.append(ids)
     return id_lists
+
+
+def texts_to_bag_inputs(texts: Sequence[str], num_buckets: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    all_ids: List[int] = []
+    offsets: List[int] = []
+    running_total = 0
+    for text_ids in texts_to_bucket_ids(texts, num_buckets):
+        offsets.append(running_total)
+        ids = text_ids or [0]
+        all_ids.extend(ids)
+        running_total += len(ids)
+    token_ids_t = torch.tensor(all_ids, dtype=torch.long)
+    offsets_t = torch.tensor(offsets, dtype=torch.long)
+    return token_ids_t, offsets_t
 
 
 def bucket_ids_to_counts(id_lists: Sequence[List[int]], num_buckets: int = NUM_BUCKETS) -> torch.Tensor:
@@ -124,19 +138,7 @@ class HashedTextClassifier(nn.Module):
     @torch.no_grad()
     def predict(self, texts: Iterable[str]) -> List[int]:
         self.eval()
-        texts_list = list(texts)
-        # Build flattened token id tensor and offsets for EmbeddingBag
-        all_ids: List[int] = []
-        offsets: List[int] = []
-        running_total = 0
-        for t in texts_list:
-            offsets.append(running_total)
-            tokens = _simple_tokenize(t)
-            ids = [_hash_token(tok, self.num_buckets) for tok in tokens] or [0]
-            all_ids.extend(ids)
-            running_total += len(ids)
-        token_ids_t = torch.tensor(all_ids, dtype=torch.long)
-        offsets_t = torch.tensor(offsets, dtype=torch.long)
+        token_ids_t, offsets_t = texts_to_bag_inputs(list(texts), self.num_buckets)
         logits = self.forward(token_ids_t, offsets_t)
         preds = torch.argmax(logits, dim=-1)
         return preds.cpu().tolist()
