@@ -54,12 +54,6 @@ def _hash_token(token: str, mod: int) -> int:
 
 
 def texts_to_bag_inputs(texts: Sequence[str], num_buckets: int) -> Tuple[torch.Tensor, torch.Tensor]:
-    """
-    Build inputs for EmbeddingBag from a batch of texts.
-    Returns:
-      - token_ids: LongTensor of shape [N_tokens_in_batch]
-      - offsets: LongTensor of shape [batch_size]
-    """
     all_ids: List[int] = []
     offsets: List[int] = []
     running_total = 0
@@ -74,9 +68,6 @@ def texts_to_bag_inputs(texts: Sequence[str], num_buckets: int) -> Tuple[torch.T
 
 
 def encode_labels(labels: Sequence[str]) -> Tuple[torch.Tensor, dict]:
-    """
-    Map labels to ints. Expected labels: 'FoxNews' and 'NBC'.
-    """
     unique = sorted(list({str(l) for l in labels}))
     mapping = {lab: i for i, lab in enumerate(unique)}
     y = torch.tensor([mapping[str(l)] for l in labels], dtype=torch.long)
@@ -164,12 +155,6 @@ def train(
 
 
 def compute_metrics(pred_ids, true_ids):
-    """Accuracy, confusion matrix, precision and recall.
-
-    NBC (id 1) is treated as the "positive" class.
-    Sources: confusion matrix and accuracy, L08_Logistic Regression+Logistic
-    Regression.pdf p.12-14; precision and recall, L08 p.23-24.
-    """
     pred_ids = np.array(pred_ids)
     true_ids = np.array(true_ids)
     tp = int(np.sum((pred_ids == 1) & (true_ids == 1)))
@@ -191,7 +176,6 @@ def compute_metrics(pred_ids, true_ids):
 
 
 def take_items(items, idx):
-    """Return [items[i] for every i in idx], written as a plain loop."""
     out = []
     for i in idx:
         out.append(items[i])
@@ -199,16 +183,6 @@ def take_items(items, idx):
 
 
 class UrlCountDataset(Dataset):
-    """A PyTorch Dataset of links, same pattern as STKDataset in hw3_skeleton.ipynb cell 75.
-
-    Each item is the bag-of-words count vector of one link (and its label).
-    The count vector is built only when the item is asked for, so we never
-    hold a full (N, 50000) matrix in memory.
-
-    Args:
-        id_lists: output of texts_to_bucket_ids (one list of bucket ids per link)
-        labels: label ids (0 = FoxNews, 1 = NBC), or None when there are no labels
-    """
 
     def __init__(self, id_lists, labels=None):
         self.id_lists = id_lists
@@ -230,15 +204,6 @@ class UrlCountDataset(Dataset):
 
 
 def train_one_epoch(model, dataloader, criterion, optimizer, device):
-    """
-    One pass over dataloader, updating the model.
-    Same as train_one_epoch in hw3_skeleton.ipynb cell 89
-    (and the training function of L10_Neural Networks (ctd).pdf p.30).
-
-    OUTPUT:
-    avg_loss - float, the mean of the batch losses
-    accuracy - float, the fraction of samples predicted correctly
-    """
     model.train()
     total_loss = 0
     num_data = 0
@@ -264,14 +229,6 @@ def train_one_epoch(model, dataloader, criterion, optimizer, device):
 
 
 def evaluate(model, dataloader, criterion, device):
-    """
-    One pass over dataloader WITHOUT updating the model.
-    Same as evaluate in hw3_skeleton.ipynb cell 89.
-
-    OUTPUT:
-    avg_loss - float, the mean of the batch losses
-    accuracy - float, the fraction of samples predicted correctly
-    """
     model.eval()
     total_loss = 0
     num_data = 0
@@ -295,14 +252,6 @@ def evaluate(model, dataloader, criterion, device):
 
 
 def predict_probs(model, id_lists, which, batch_size=500):
-    """Class probabilities of one sub-model (or the ensemble), as an (N, 2) numpy array.
-
-    Same pattern as predict in hw3_skeleton.ipynb cell 92: model.eval(),
-    torch.no_grad(), loop over a DataLoader with no labels, collect the results in a list.
-
-    Args:
-        which: "lr", "tree" or "ensemble"
-    """
     dataloader = DataLoader(UrlCountDataset(id_lists), batch_size=batch_size, shuffle=False)
     model.eval()
     all_probs = []
@@ -320,25 +269,6 @@ def predict_probs(model, id_lists, which, batch_size=500):
 
 
 def make_optimizer(model, optimizer_name, lr, weight_decay):
-    """NEW: build the optimizer for the logistic regression part.
-
-    Weights get L2 weight decay, the bias does not (L11_Neural Networks
-    (ctd)+K-Nearest Neighbors and Decision Trees.pdf p.17: "do not regularize
-    bias terms"); same parameter-group trick as hw2_skeleton.ipynb cell 50.
-
-    optimizer_name:
-      "sgd"   : plain mini-batch SGD, w <- w - lr * (gradient + weight_decay * w).
-                The extra weight_decay * w term is the gradient of the L2
-                penalty, i.e. "weight decay" (L06_Linear Regression (contd.).pdf p.21).
-                USED FOR THE FINAL MODEL.
-      "adamw" : AdamW (L10_Neural Networks (ctd).pdf p.42). Kept only as a
-                comparison experiment. Adam divides each weight's step by the size
-                of that weight's own past gradients, so a rare headline word gets
-                steps as large as the format tokens that appear in every link, so
-                LR leans more on topic words. (AdamW gets a higher validation
-                accuracy here, but our validation set has almost no NBC news links,
-                so that score cannot show this weakness.)
-    """
     groups = [{"params": [model.linear.weight], "weight_decay": weight_decay},
               {"params": [model.linear.bias], "weight_decay": 0.0}]
     if optimizer_name == "adamw":
@@ -349,25 +279,6 @@ def make_optimizer(model, optimizer_name, lr, weight_decay):
 def train_logistic_regression(model, train_ids, y_train, val_ids, y_val,
                               lr, weight_decay, max_epochs, batch_size, checkpoint_path,
                               patience=3, optimizer_name="sgd"):
-    """Train the logistic regression part with mini-batch SGD + early stopping.
-
-    The epoch loop is the one in hw3_skeleton.ipynb cell 90 (train_one_epoch,
-    then evaluate, then record the history), plus early stopping.
-
-    - Loss: cross-entropy, nn.CrossEntropyLoss as in hw3_skeleton.ipynb cell 88
-      (softmax + negative log-likelihood, L08 p.7; for 2 classes this is the
-      logistic regression loss of L07 p.22).
-    - Mini-batch SGD: shuffled mini-batches from a DataLoader, L10_Neural Networks (ctd).pdf p.36.
-    - L2 regularization / weight decay on the weights but NOT on the bias,
-      L11_Neural Networks (ctd)+K-Nearest Neighbors and Decision Trees.pdf p.17
-      (see make_optimizer).
-    - Early stopping: save the checkpoint with the lowest validation loss and
-      stop when it has not improved for `patience` epochs, L11 p.24.
-
-    Returns:
-        best_epoch: the epoch whose weights we kept
-        history: per-epoch train/val loss and accuracy
-    """
     train_dataloader = DataLoader(UrlCountDataset(train_ids, y_train), batch_size=batch_size, shuffle=True)
     val_dataloader = DataLoader(UrlCountDataset(val_ids, y_val), batch_size=batch_size, shuffle=False)
 
@@ -402,11 +313,6 @@ def train_logistic_regression(model, train_ids, y_train, val_ids, y_val,
 
 
 def train_logistic_regression_fixed_epochs(model, all_ids, all_y, lr, weight_decay, epochs, batch_size):
-    """Same training as above, but for a fixed number of epochs and no validation.
-
-    Used for the final model trained on all the data, where there is no
-    validation set left to decide when to stop.
-    """
     train_dataloader = DataLoader(UrlCountDataset(all_ids, all_y), batch_size=batch_size, shuffle=True)
     criterion = nn.CrossEntropyLoss()
     optimizer = make_optimizer(model, "sgd", lr, weight_decay)
@@ -415,11 +321,6 @@ def train_logistic_regression_fixed_epochs(model, all_ids, all_y, lr, weight_dec
 
 
 def build_sparse_counts(id_lists):
-    """Bag-of-words counts as a sparse matrix, for sklearn's decision tree.
-
-    Same numbers as bucket_ids_to_counts, but only the non-zero entries are
-    stored (a dense 3840 x 50000 matrix would need about 1.5 GB).
-    """
     rows = []
     cols = []
     values = []
@@ -432,18 +333,6 @@ def build_sparse_counts(id_lists):
 
 
 def choose_ccp_alpha(X_train, y_train, max_candidates=40):
-    """Pick the pruning strength ccp_alpha by 5-fold cross-validated accuracy.
-
-    Same approach as best_ccp_alpha_f1 in hw2_skeleton.ipynb cell 72
-    (cost-complexity pruning is introduced in hw2_skeleton.ipynb cell 71).
-    Sources: pruning and "add a complexity penalty", L13_K-Nearest Neighbors
-    and Decision Trees (ctd.).pdf p.79-81; splits use the Gini index (sklearn's
-    default), L13 p.67; choosing tree hyperparameters by cross-validation, L13 p.79 and
-    L14_K-Nearest Neighbors and Decision Trees (ctd.).pdf p.26; k-fold
-    cross-validation, L04_Linear Regression (contd.).pdf p.22-23.
-
-    If two alphas tie, we keep the LARGER one (the smaller, simpler tree).
-    """
     clf = DecisionTreeClassifier(random_state=42)
     ccp_path = clf.cost_complexity_pruning_path(X_train, y_train)
     ccp_alpha_array = ccp_path.ccp_alphas
@@ -465,13 +354,6 @@ def choose_ccp_alpha(X_train, y_train, max_candidates=40):
 
 
 def copy_tree_into_model(model, tree_clf):
-    """Copy a fitted sklearn tree into the model's tensors, so it is saved in model.pt.
-
-    sklearn stores the tree as arrays (one entry per node):
-      children_left / children_right : child node numbers (-1 at a leaf)
-      feature / threshold            : the question asked at the node
-      value                          : class amounts of the training samples at the node
-    """
     t = tree_clf.tree_
     n_nodes = t.node_count
     if n_nodes > MAX_TREE_NODES:
@@ -493,7 +375,6 @@ def copy_tree_into_model(model, tree_clf):
 
 
 def make_bucket_to_words(texts):
-    """Map each hash bucket back to the words that land in it (only for printing)."""
     bucket_to_words = {}
     for text in texts:
         for tok in _simple_tokenize(text):
@@ -505,7 +386,6 @@ def make_bucket_to_words(texts):
 
 
 def describe_model(model, tree_clf, bucket_to_words, num_words=10):
-    """Readable summary: the tree's rules and the logistic regression's strongest words."""
     lines = []
 
     feature_names = []
