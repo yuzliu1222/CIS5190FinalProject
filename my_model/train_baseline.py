@@ -12,8 +12,6 @@ import torch
 import torch.nn as nn
 from sklearn.model_selection import train_test_split
 
-# ORIGINAL: from model import NewsClassifier
-# NEW: also import the baseline network (for comparison) and the counting helpers
 from model import (
     CLASS_NAMES,
     MAX_TREE_NODES,
@@ -23,16 +21,13 @@ from model import (
     bucket_ids_to_counts,
     texts_to_bucket_ids,
 )
-# ORIGINAL: from preprocess import prepare_data
-# NEW: also import the baseline cleaning (for the baseline comparison) and our new cleaning
 from preprocess import _slug_to_text, prepare_data, url_to_text
 
-# NEW imports
 import pandas as pd
 import matplotlib
-matplotlib.use("Agg")  # save figures to files, no window needed
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from torch.utils.data import Dataset, DataLoader  # same imports as hw3_skeleton.ipynb cell 70
+from torch.utils.data import Dataset, DataLoader
 from urllib.parse import urlparse
 from scipy.sparse import csr_matrix
 from sklearn.tree import DecisionTreeClassifier, export_text
@@ -107,10 +102,7 @@ def train(
     lr: float = 1e-3,
     weight_decay: float = 0.0,
 ) -> dict:
-    # ORIGINAL baseline training loop. Now only used to retrain the baseline
-    # network (HashedTextClassifier) on our split, for the comparison.
-    # NEW: it also records and returns the per-epoch history, for the plots.
-    history = {"train_loss": [], "val_loss": [], "train_acc": [], "val_acc": []}  # NEW
+    history = {"train_loss": [], "val_loss": [], "train_acc": [], "val_acc": []}
 
     model.to(device)
     model.train()
@@ -121,7 +113,6 @@ def train(
 
     n_train = len(texts_train)
     for epoch in range(1, epochs + 1):
-        # shuffle
         indices = np.random.permutation(n_train)
         epoch_loss = 0.0
         epoch_acc = 0.0
@@ -153,7 +144,6 @@ def train(
         epoch_loss /= max(1, steps)
         epoch_acc /= max(1, steps)
 
-        # Validation
         model.eval()
         with torch.no_grad():
             val_token_ids, val_offsets = texts_to_bag_inputs(texts_val, num_buckets)
@@ -164,18 +154,14 @@ def train(
 
         print(f"Epoch {epoch:02d} | train loss {epoch_loss:.4f} acc {epoch_acc:.4f} | val loss {val_loss:.4f} acc {val_acc:.4f}")
 
-        # NEW: remember this epoch's numbers
         history["train_loss"].append(epoch_loss)
         history["val_loss"].append(val_loss)
         history["train_acc"].append(epoch_acc)
         history["val_acc"].append(val_acc)
 
-    return history  # NEW
+    return history
 
 
-# ===========================================================================
-# NEW: helper functions for the new model
-# ===========================================================================
 
 def compute_metrics(pred_ids, true_ids):
     """Accuracy, confusion matrix, precision and recall.
@@ -235,7 +221,6 @@ class UrlCountDataset(Dataset):
         if torch.is_tensor(idx):
             idx = idx.tolist()
 
-        # count vector of link idx, shape (NUM_BUCKETS,)
         counts = bucket_ids_to_counts([self.id_lists[idx]])[0]
 
         if self.labels is not None:
@@ -383,11 +368,9 @@ def train_logistic_regression(model, train_ids, y_train, val_ids, y_val,
         best_epoch: the epoch whose weights we kept
         history: per-epoch train/val loss and accuracy
     """
-    # Step 1: data loaders, shuffle the training data only (hw3_skeleton.ipynb cell 82)
     train_dataloader = DataLoader(UrlCountDataset(train_ids, y_train), batch_size=batch_size, shuffle=True)
     val_dataloader = DataLoader(UrlCountDataset(val_ids, y_val), batch_size=batch_size, shuffle=False)
 
-    # Step 2: loss and optimizer (weights get weight decay, the bias does not)
     criterion = nn.CrossEntropyLoss()
     optimizer = make_optimizer(model, optimizer_name, lr, weight_decay)
 
@@ -397,7 +380,6 @@ def train_logistic_regression(model, train_ids, y_train, val_ids, y_val,
     epochs_without_improvement = 0
 
     for epoch in range(1, max_epochs + 1):
-        # Step 3: one pass over the training data, then check the validation set
         train_loss, train_acc = train_one_epoch(model, train_dataloader, criterion, optimizer, "cpu")
         val_loss, val_acc = evaluate(model, val_dataloader, criterion, "cpu")
         history["train_loss"].append(train_loss)
@@ -405,7 +387,6 @@ def train_logistic_regression(model, train_ids, y_train, val_ids, y_val,
         history["train_acc"].append(train_acc)
         history["val_acc"].append(val_acc)
 
-        # Step 4: early stopping - save the best checkpoint to a file
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             best_epoch = epoch
@@ -416,7 +397,6 @@ def train_logistic_regression(model, train_ids, y_train, val_ids, y_val,
             if epochs_without_improvement >= patience:
                 break
 
-    # Step 5: load the best checkpoint back into the model
     model.load_state_dict(torch.load(checkpoint_path))
     return best_epoch, history
 
@@ -448,7 +428,6 @@ def build_sparse_counts(id_lists):
             rows.append(i)
             cols.append(j)
             values.append(1.0)
-    # repeated (row, col) pairs are added up, which gives the counts
     return csr_matrix((values, (rows, cols)), shape=(len(id_lists), NUM_BUCKETS))
 
 
@@ -469,8 +448,6 @@ def choose_ccp_alpha(X_train, y_train, max_candidates=40):
     ccp_path = clf.cost_complexity_pruning_path(X_train, y_train)
     ccp_alpha_array = ccp_path.ccp_alphas
 
-    # The path can have hundreds of alphas; try at most max_candidates of them,
-    # spread evenly along the path, to keep the run time short.
     if len(ccp_alpha_array) > max_candidates:
         pick = np.linspace(0, len(ccp_alpha_array) - 1, max_candidates).astype(int)
         ccp_alpha_array = ccp_alpha_array[pick]
@@ -481,7 +458,7 @@ def choose_ccp_alpha(X_train, y_train, max_candidates=40):
         clf_test = DecisionTreeClassifier(random_state=42, ccp_alpha=ccp_alpha)
         cv_scores = cross_val_score(clf_test, X_train, y_train, scoring="accuracy", cv=5)
         mean_score = np.mean(cv_scores)
-        if mean_score >= max_score:  # ">=": on a tie, keep the larger alpha
+        if mean_score >= max_score:
             max_score = mean_score
             best_ccp_alpha = ccp_alpha
     return best_ccp_alpha, max_score
@@ -505,13 +482,11 @@ def copy_tree_into_model(model, tree_clf):
             model.tree_left[k] = int(t.children_left[k])
             model.tree_right[k] = int(t.children_right[k])
             if t.children_left[k] == -1:
-                # leaf: sklearn uses -2 for "no feature"; store 0, it is never read
                 model.tree_feature[k] = 0
                 model.tree_threshold[k] = 0.0
             else:
                 model.tree_feature[k] = int(t.feature[k])
                 model.tree_threshold[k] = float(t.threshold[k])
-            # turn the class amounts into probabilities that sum to 1
             leaf_value = t.value[k][0]
             model.tree_prob[k, 0] = float(leaf_value[0] / leaf_value.sum())
             model.tree_prob[k, 1] = float(leaf_value[1] / leaf_value.sum())
@@ -533,7 +508,6 @@ def describe_model(model, tree_clf, bucket_to_words, num_words=10):
     """Readable summary: the tree's rules and the logistic regression's strongest words."""
     lines = []
 
-    # The tree, with bucket numbers replaced by words
     feature_names = []
     for b in range(NUM_BUCKETS):
         if b in bucket_to_words:
@@ -543,8 +517,6 @@ def describe_model(model, tree_clf, bucket_to_words, num_words=10):
     lines.append("Decision tree rules (class 0 = FoxNews, class 1 = NBC):")
     lines.append(export_text(tree_clf, feature_names=feature_names))
 
-    # Logistic regression: weight for NBC minus weight for FoxNews, per bucket.
-    # Positive = pushes towards NBC, negative = pushes towards FoxNews.
     w = model.linear.weight.detach()
     score = (w[1] - w[0]).numpy()
     order = np.argsort(score)
@@ -557,62 +529,10 @@ def describe_model(model, tree_clf, bucket_to_words, num_words=10):
     return "\n".join(lines)
 
 
-# ===========================================================================
-# ORIGINAL main(), kept for comparison. Replaced by the new main() below.
-# ===========================================================================
-# def main():
-#     parser = argparse.ArgumentParser(description="Train hashed text baseline and save model.pt")
-#     parser.add_argument("--csv", type=str, default="url_train16k.csv", help="Path to url_only_data.csv")
-#     parser.add_argument("--output", type=str, default="./model.pt", help="Output path to save trained model")
-#     parser.add_argument("--epochs", type=int, default=5)
-#     parser.add_argument("--batch-size", type=int, default=64)
-#     parser.add_argument("--lr", type=float, default=1e-3)
-#     parser.add_argument("--weight-decay", type=float, default=0.0)
-#     parser.add_argument("--seed", type=int, default=42)
-#     parser.add_argument("--device", type=str, default="cpu", choices=["cpu", "cuda"])
-#     args = parser.parse_args()
-#
-#     set_seed(args.seed)
-#
-#     # Load and prepare data
-#     texts, labels = prepare_data(args.csv)
-#     if len(texts) == 0:
-#         raise RuntimeError("No data produced by preprocess. Ensure URLs map to known outlets.")
-#
-#     y_all, mapping = encode_labels(labels)
-#     # Prefer class order FoxNews=0, NBC=1 if present
-#     # (mapping is only used for training; saved model predicts indices)
-#
-#     X_train, X_val, y_train, y_val = train_test_split(texts, y_all, test_size=0.2, random_state=args.seed, stratify=y_all)
-#
-#     # Build model
-#     model = NewsClassifier()
-#
-#     # Train
-#     train(
-#         model=model,
-#         texts_train=X_train,
-#         y_train=y_train,
-#         texts_val=X_val,
-#         y_val=y_val,
-#         device=args.device,
-#         epochs=args.epochs,
-#         batch_size=args.batch_size,
-#         lr=args.lr,
-#         weight_decay=args.weight_decay,
-#     )
-#
-#     # Save full model object for easiest loading downstream
-#     out_dir = os.path.dirname(os.path.abspath(args.output))
-#     if out_dir and not os.path.exists(out_dir):
-#         os.makedirs(out_dir, exist_ok=True)
-#     torch.save(model.state_dict(), "model.pt")
-#     print(f"Saved trained model to {args.output}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Train LR + pruned decision tree and save model.pt")
-    # ORIGINAL default "url_train16k.csv" does not exist in the project folder
     parser.add_argument("--csv", type=str, default="../url_train.csv", help="Path to url_train.csv")
     parser.add_argument("--output", type=str, default="./model.pt", help="Output path to save trained model")
     parser.add_argument("--results-dir", type=str, default="./results", help="Folder for metrics and figures")
@@ -626,15 +546,11 @@ def main():
     set_seed(args.seed)
     os.makedirs(args.results_dir, exist_ok=True)
 
-    # -----------------------------------------------------------------------
-    # Step 1: load the data
-    # -----------------------------------------------------------------------
     texts, labels = prepare_data(args.csv)
-    raw_urls = list(pd.read_csv(args.csv)["url"])  # same order as texts
+    raw_urls = list(pd.read_csv(args.csv)["url"])
     if len(texts) == 0:
         raise RuntimeError("No data produced by preprocess. Ensure URLs map to known outlets.")
 
-    # prepare_data keeps every row; for training we drop rows without a label
     keep_texts = []
     keep_urls = []
     keep_labels = []
@@ -646,16 +562,10 @@ def main():
     texts, raw_urls, labels = keep_texts, keep_urls, keep_labels
 
     y_all, mapping = encode_labels(labels)
-    # make sure label ids match CLASS_NAMES in model.py (FoxNews = 0, NBC = 1)
     assert mapping == {"FoxNews": 0, "NBC": 1}, mapping
     y_all = y_all.numpy()
     print("Examples:", len(texts), "| FoxNews:", int(np.sum(y_all == 0)), "| NBC:", int(np.sum(y_all == 1)))
 
-    # -----------------------------------------------------------------------
-    # Step 2: train / validation / test split, 80 / 10 / 10, shuffled and stratified
-    # (L04_Linear Regression (contd.).pdf p.18-21: train for parameters,
-    #  validation for hyperparameters, test only for the final estimate)
-    # -----------------------------------------------------------------------
     all_idx = np.arange(len(texts))
     train_idx, rest_idx = train_test_split(all_idx, test_size=0.2, random_state=args.seed, stratify=y_all)
     val_idx, test_idx = train_test_split(rest_idx, test_size=0.5, random_state=args.seed, stratify=y_all[rest_idx])
@@ -669,13 +579,11 @@ def main():
     y_train, y_val, y_test = y_all[train_idx], y_all[val_idx], y_all[test_idx]
     print("Split sizes: train", len(train_idx), "| val", len(val_idx), "| test", len(test_idx))
 
-    # Every evaluation set as raw urls + labels, so each model can clean them its own way
     eval_sets = {
         "val": (val_urls, y_val),
         "test": (test_urls, y_test),
     }
 
-    # Hash every text once and reuse the bucket ids (saves time)
     train_ids = texts_to_bucket_ids(train_texts)
     val_ids = texts_to_bucket_ids(val_texts)
     eval_ids = {}
@@ -685,14 +593,9 @@ def main():
             new_texts.append(url_to_text(url))
         eval_ids[name] = texts_to_bucket_ids(new_texts)
 
-    results = []  # one row per (model, evaluation set)
+    results = []
 
-    # -----------------------------------------------------------------------
-    # Step 3: simple baselines to compare against
-    # (L04 p.29 and L08 p.26: always compare with a trivial baseline)
-    # -----------------------------------------------------------------------
     if not args.lr_refit_only:
-        # 3a. majority class: always predict the most common training label
         majority = int(np.bincount(y_train).argmax())
         for name in eval_sets:
             true_y = eval_sets[name][1]
@@ -700,8 +603,6 @@ def main():
             row.update(compute_metrics(np.full(len(true_y), majority), true_y))
             results.append(row)
 
-        # 3b. the course baseline network, retrained on OUR training split with the
-        #     baseline's own cleaning (_slug_to_text) and settings (5 epochs, Adam 1e-3)
         print("\n=== Baseline network (original code) ===")
         baseline_train_texts = []
         for url in train_urls:
@@ -721,12 +622,7 @@ def main():
             row.update(compute_metrics(preds, eval_sets[name][1]))
             results.append(row)
 
-    # -----------------------------------------------------------------------
-    # Step 4: logistic regression - choose learning rate and weight decay on
-    # the validation set (grid search on a log scale: L04 p.16, L11 p.28-29)
-    # -----------------------------------------------------------------------
     print("\n=== Logistic regression: hyperparameter search on the validation set ===")
-    # plain SGD needs larger learning rates than Adam
     lr_grid = [0.1, 0.3, 1.0]
     weight_decay_grid = [0.0, 0.001, 0.01]
     search_rows = []
@@ -737,7 +633,7 @@ def main():
     val_dataloader = DataLoader(UrlCountDataset(val_ids, y_val), batch_size=args.batch_size, shuffle=False)
     for lr in lr_grid:
         for wd in weight_decay_grid:
-            set_seed(args.seed)  # same random start for every setting (L11 p.29)
+            set_seed(args.seed)
             model = NewsClassifier()
             best_epoch, history = train_logistic_regression(
                 model, train_ids, y_train, val_ids, y_val,
@@ -750,9 +646,6 @@ def main():
             search_rows.append({"lr": lr, "weight_decay": wd, "best_epoch": best_epoch,
                                 "val_loss": val_loss, "val_acc": val_acc})
 
-            # Choose the setting with the highest validation accuracy:
-            # the holdout method of L04 p.20, written like best_ccp_alpha_f1
-            # in hw2_skeleton.ipynb cell 72.
             if val_acc > max_score:
                 max_score = val_acc
                 best = {"lr": lr, "weight_decay": wd, "best_epoch": best_epoch,
@@ -780,9 +673,6 @@ def main():
 
     eval_model = best["model"]
 
-    # NEW: comparison experiment only - the first version's AdamW logistic regression
-    # (lr=0.01, weight_decay=0.1, the setting validation accuracy picked). Not used
-    # in the final model; it shows why we switched to SGD (see make_optimizer).
     print("\n=== Comparison: logistic regression trained with AdamW (first version) ===")
     set_seed(args.seed)
     adamw_model = NewsClassifier()
@@ -796,10 +686,6 @@ def main():
         row.update(compute_metrics(probs.argmax(axis=1), eval_sets[name][1]))
         results.append(row)
 
-    # -----------------------------------------------------------------------
-    # Step 5: pruned decision tree - choose ccp_alpha by 5-fold CV on the
-    # training split (hw2_skeleton.ipynb cell 72)
-    # -----------------------------------------------------------------------
     print("\n=== Decision tree: choosing ccp_alpha by 5-fold cross-validation ===")
     X_train_sparse = build_sparse_counts(train_ids)
     best_ccp_alpha, cv_acc = choose_ccp_alpha(X_train_sparse, y_train)
@@ -809,10 +695,6 @@ def main():
           f"{tree_clf.tree_.node_count} nodes, depth {tree_clf.get_depth()}")
     copy_tree_into_model(eval_model, tree_clf)
 
-    # -----------------------------------------------------------------------
-    # Step 6: evaluate LR, tree and the ensemble on every set
-    # (the test split is only looked at here, after all choices were made)
-    # -----------------------------------------------------------------------
     for which, label in [("lr", "Logistic regression"), ("tree", "Pruned tree"), ("ensemble", "LR + tree (final)")]:
         for name in eval_sets:
             probs = predict_probs(eval_model, eval_ids[name], which)
@@ -823,7 +705,6 @@ def main():
     results_df = pd.DataFrame(results)
     results_df.to_csv(os.path.join(args.results_dir, "metrics.csv"), index=False)
 
-    # Accuracy table: one row per model, one column per evaluation set
     model_order = ["Majority class", "Baseline NN", "LR with AdamW (not used)",
                    "Logistic regression", "Pruned tree", "LR + tree (final)"]
     set_order = ["val", "test"]
@@ -849,10 +730,6 @@ def main():
             print(f"  TP={row['TP']} FN={row['FN']} FP={row['FP']} TN={row['TN']} | "
                   f"NBC precision {row['nbc_precision']:.4f} recall {row['nbc_recall']:.4f}")
 
-    # -----------------------------------------------------------------------
-    # Step 7: figures (same style as hw3_skeleton.ipynb cell 90)
-    # -----------------------------------------------------------------------
-    # 7a. learning curves: baseline network vs our logistic regression
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4))
     lr_hist = best["history"]
     ax1.plot(range(1, len(baseline_history["train_loss"]) + 1), baseline_history["train_loss"], "--", label="baseline train")
@@ -870,8 +747,6 @@ def main():
     plt.savefig(os.path.join(args.results_dir, "learning_curves.png"), dpi=150)
     plt.close()
 
-    # 7b. one line per model across the four evaluation sets (includes the baseline,
-    #     as the project asks: Project_Intro p.15 section 4.1)
     plt.figure(figsize=(8, 5))
     for model_name in model_order:
         plt.plot(set_order, accuracy_table[model_name], marker="o", label=model_name)
@@ -884,13 +759,6 @@ def main():
     plt.savefig(os.path.join(args.results_dir, "model_comparison.png"), dpi=150)
     plt.close()
 
-    # -----------------------------------------------------------------------
-    # Step 8: final model - retrain on ALL labelled links with the chosen settings
-    # (L04 p.23: "retrain on the whole dataset with the selected hyperparameters").
-    # We also include our test split here, because the real test set is the
-    # hidden leaderboard set; the numbers above come from the models trained
-    # on the training split only.
-    # -----------------------------------------------------------------------
     print("\n=== Final model: retraining on all", len(texts), "links ===")
     all_ids = texts_to_bucket_ids(texts)
     set_seed(args.seed)
@@ -909,11 +777,9 @@ def main():
                 f"ccp_alpha={best_ccp_alpha}\n\n")
         f.write(summary)
 
-    # Save the weights
     out_dir = os.path.dirname(os.path.abspath(args.output))
     if out_dir and not os.path.exists(out_dir):
         os.makedirs(out_dir, exist_ok=True)
-    # ORIGINAL: torch.save(model.state_dict(), "model.pt")   <- ignored --output
     torch.save(final_model.state_dict(), args.output)
     print(f"Saved trained model to {args.output}")
 
