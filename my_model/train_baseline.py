@@ -620,7 +620,7 @@ def main():
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--lr-refit-only", action="store_true",
-                        help="Refit SGD logistic regression with the selected settings and test once")
+                        help="Tune SGD logistic regression, refit on train plus validation, and test once")
     args = parser.parse_args()
 
     set_seed(args.seed)
@@ -669,23 +669,6 @@ def main():
     y_train, y_val, y_test = y_all[train_idx], y_all[val_idx], y_all[test_idx]
     print("Split sizes: train", len(train_idx), "| val", len(val_idx), "| test", len(test_idx))
 
-    if args.lr_refit_only:
-        refit_idx = np.concatenate((train_idx, val_idx))
-        refit_ids = texts_to_bucket_ids(take_items(texts, refit_idx))
-        test_ids = texts_to_bucket_ids(test_texts)
-        model = NewsClassifier()
-        train_logistic_regression_fixed_epochs(
-            model, refit_ids, y_all[refit_idx], lr=0.3, weight_decay=0.0,
-            epochs=30, batch_size=args.batch_size)
-        predictions = predict_probs(model, test_ids, "lr").argmax(axis=1)
-        metrics = compute_metrics(predictions, y_test)
-        pd.DataFrame([{"model": "Logistic regression (refit)", "set": "test", **metrics}]).to_csv(
-            os.path.join(args.results_dir, "lr_refit_metrics.csv"), index=False)
-        torch.save(model.linear.state_dict(), os.path.join(args.results_dir, "lr_refit_weights.pt"))
-        print(f"Logistic regression (refit): trained on {len(refit_idx)} examples, "
-              f"test accuracy {metrics['accuracy']:.4f} on {len(test_idx)} examples")
-        return
-
     # Every evaluation set as raw urls + labels, so each model can clean them its own way
     eval_sets = {
         "val": (val_urls, y_val),
@@ -708,34 +691,35 @@ def main():
     # Step 3: simple baselines to compare against
     # (L04 p.29 and L08 p.26: always compare with a trivial baseline)
     # -----------------------------------------------------------------------
-    # 3a. majority class: always predict the most common training label
-    majority = int(np.bincount(y_train).argmax())
-    for name in eval_sets:
-        true_y = eval_sets[name][1]
-        row = {"model": "Majority class", "set": name}
-        row.update(compute_metrics(np.full(len(true_y), majority), true_y))
-        results.append(row)
+    if not args.lr_refit_only:
+        # 3a. majority class: always predict the most common training label
+        majority = int(np.bincount(y_train).argmax())
+        for name in eval_sets:
+            true_y = eval_sets[name][1]
+            row = {"model": "Majority class", "set": name}
+            row.update(compute_metrics(np.full(len(true_y), majority), true_y))
+            results.append(row)
 
-    # 3b. the course baseline network, retrained on OUR training split with the
-    #     baseline's own cleaning (_slug_to_text) and settings (5 epochs, Adam 1e-3)
-    print("\n=== Baseline network (original code) ===")
-    baseline_train_texts = []
-    for url in train_urls:
-        baseline_train_texts.append(_slug_to_text(urlparse(url).path))
-    baseline_val_texts = []
-    for url in val_urls:
-        baseline_val_texts.append(_slug_to_text(urlparse(url).path))
-    baseline_model = HashedTextClassifier(num_buckets=50000, embed_dim=128, hidden_dim=128, num_classes=2)
-    baseline_history = train(baseline_model, baseline_train_texts, torch.tensor(y_train),
-                             baseline_val_texts, torch.tensor(y_val), epochs=5)
-    for name in eval_sets:
-        b_texts = []
-        for url in eval_sets[name][0]:
-            b_texts.append(_slug_to_text(urlparse(url).path))
-        preds = baseline_model.predict(b_texts)
-        row = {"model": "Baseline NN", "set": name}
-        row.update(compute_metrics(preds, eval_sets[name][1]))
-        results.append(row)
+        # 3b. the course baseline network, retrained on OUR training split with the
+        #     baseline's own cleaning (_slug_to_text) and settings (5 epochs, Adam 1e-3)
+        print("\n=== Baseline network (original code) ===")
+        baseline_train_texts = []
+        for url in train_urls:
+            baseline_train_texts.append(_slug_to_text(urlparse(url).path))
+        baseline_val_texts = []
+        for url in val_urls:
+            baseline_val_texts.append(_slug_to_text(urlparse(url).path))
+        baseline_model = HashedTextClassifier(num_buckets=50000, embed_dim=128, hidden_dim=128, num_classes=2)
+        baseline_history = train(baseline_model, baseline_train_texts, torch.tensor(y_train),
+                                 baseline_val_texts, torch.tensor(y_val), epochs=5)
+        for name in eval_sets:
+            b_texts = []
+            for url in eval_sets[name][0]:
+                b_texts.append(_slug_to_text(urlparse(url).path))
+            preds = baseline_model.predict(b_texts)
+            row = {"model": "Baseline NN", "set": name}
+            row.update(compute_metrics(preds, eval_sets[name][1]))
+            results.append(row)
 
     # -----------------------------------------------------------------------
     # Step 4: logistic regression - choose learning rate and weight decay on
@@ -776,6 +760,24 @@ def main():
                         "model": model, "history": history}
     pd.DataFrame(search_rows).to_csv(os.path.join(args.results_dir, "lr_search.csv"), index=False)
     print(f"Chosen: lr={best['lr']}, weight_decay={best['weight_decay']}, epochs={best['best_epoch']}")
+    if args.lr_refit_only:
+        refit_idx = np.concatenate((train_idx, val_idx))
+        refit_ids = texts_to_bucket_ids(take_items(texts, refit_idx))
+        test_ids = texts_to_bucket_ids(test_texts)
+        set_seed(args.seed)
+        model = NewsClassifier()
+        train_logistic_regression_fixed_epochs(
+            model, refit_ids, y_all[refit_idx], lr=best["lr"], weight_decay=best["weight_decay"],
+            epochs=best["best_epoch"], batch_size=args.batch_size)
+        predictions = predict_probs(model, test_ids, "lr").argmax(axis=1)
+        metrics = compute_metrics(predictions, y_test)
+        pd.DataFrame([{"model": "Logistic regression (refit)", "set": "test", **metrics}]).to_csv(
+            os.path.join(args.results_dir, "lr_refit_metrics.csv"), index=False)
+        torch.save(model.linear.state_dict(), os.path.join(args.results_dir, "lr_refit_weights.pt"))
+        print(f"Logistic regression (refit): trained on {len(refit_idx)} examples, "
+              f"test accuracy {metrics['accuracy']:.4f} on {len(test_idx)} examples")
+        return
+
     eval_model = best["model"]
 
     # NEW: comparison experiment only - the first version's AdamW logistic regression
