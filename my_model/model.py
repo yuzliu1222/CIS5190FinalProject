@@ -8,19 +8,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# ORIGINAL: these three imports were never used in the baseline, so they are
-# commented out (the leaderboard only needs torch for this file).
-# from sklearn.feature_extraction.text import TfidfVectorizer
-# from sklearn.linear_model import LogisticRegression
-# from sklearn.pipeline import Pipeline
-
 
 # ---------------------------------------------------------------------------
 # NEW: constants shared by the model and the training script
 # ---------------------------------------------------------------------------
 # Class order used everywhere: index 0 = FoxNews, index 1 = NBC.
 CLASS_NAMES = ["FoxNews", "NBC"]
-# Number of hash buckets = length of the bag-of-words vector (same as the baseline).
+# Number of hash buckets = length of the bag-of-words vector
 NUM_BUCKETS = 50000
 # The decision tree is saved inside model.pt as fixed-size tensors, so we fix the
 # largest tree we can store. After pruning our tree is much smaller than this.
@@ -142,16 +136,6 @@ class HashedTextClassifier(nn.Module):
         return preds.cpu().tolist()
 
 
-# ORIGINAL: the submitted model was the baseline network.
-# class NewsClassifier(HashedTextClassifier):
-#     """
-#     Backward-compatible name expected by the evaluator. Inherits the hashed classifier.
-#     """
-#
-#     def __init__(self):
-#         super().__init__(num_buckets=50000, embed_dim=128, hidden_dim=128, num_classes=2)
-
-
 class NewsClassifier(nn.Module):
     """NEW submitted model: logistic regression + pruned decision tree, averaged.
 
@@ -185,9 +169,6 @@ class NewsClassifier(nn.Module):
         self.linear = nn.Linear(NUM_BUCKETS, 2)
 
         # Sub-model 2: the decision tree, stored as "buffers".
-        # A buffer is a tensor that is saved in state_dict (so in model.pt)
-        # but is not trained by gradient descent.
-        # Default = a single leaf that says 50/50, i.e. "no opinion".
         self.register_buffer("tree_feature", torch.zeros(MAX_TREE_NODES, dtype=torch.long))
         self.register_buffer("tree_threshold", torch.zeros(MAX_TREE_NODES))
         self.register_buffer("tree_left", -torch.ones(MAX_TREE_NODES, dtype=torch.long))
@@ -207,15 +188,11 @@ class NewsClassifier(nn.Module):
         return F.softmax(self.forward(counts), dim=1)
 
     def tree_probs(self, counts: torch.Tensor) -> torch.Tensor:
-        """Decision tree probabilities, shape (N, 2).
-
-        For each example, start at the root (node 0) and follow the questions
-        down to a leaf, then read that leaf's class probabilities.
-        """
+        # Decision tree probabilities, shape (N, 2).
         probs = torch.zeros(counts.shape[0], 2)
         for i in range(counts.shape[0]):
             node = 0
-            # keep going down until we reach a leaf (a leaf has no left child)
+            # keep going down until we reach a leaf
             while self.tree_left[node].item() != -1:
                 feature = self.tree_feature[node].item()
                 if counts[i, feature].item() <= self.tree_threshold[node].item():
@@ -226,17 +203,16 @@ class NewsClassifier(nn.Module):
         return probs
 
     def ensemble_probs(self, counts: torch.Tensor) -> torch.Tensor:
-        """Average of the two sub-models' probabilities, shape (N, 2)."""
+        # Average of the two sub-models' probabilities, shape (N, 2).
         return (self.lr_probs(counts) + self.tree_probs(counts)) / 2
 
     @torch.no_grad()
     def predict(self, texts: Iterable[str]) -> List[str]:
-        """Called by the leaderboard with a batch of texts from prepare_data.
-
+        """
         Returns the label strings "FoxNews" / "NBC" directly, so the result does
         not depend on the evaluator guessing which number means which outlet.
         """
-        self.eval()  # L10 p.31: switch to inference mode before predicting
+        self.eval()
         texts_list = list(texts)
         counts = texts_to_counts(texts_list, self.num_buckets)
         probs = self.ensemble_probs(counts)

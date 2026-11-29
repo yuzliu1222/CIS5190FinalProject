@@ -12,8 +12,6 @@ import torch
 import torch.nn as nn
 from sklearn.model_selection import train_test_split
 
-# ORIGINAL: from model import NewsClassifier
-# NEW: also import the baseline network (for comparison) and the counting helpers
 from model import (
     CLASS_NAMES,
     MAX_TREE_NODES,
@@ -23,14 +21,14 @@ from model import (
     bucket_ids_to_counts,
     texts_to_bucket_ids,
 )
-# ORIGINAL: from preprocess import prepare_data
-# NEW: also import the baseline cleaning (for the baseline comparison) and our new cleaning
 from preprocess import _slug_to_text, prepare_data, url_to_text
 
-# NEW imports
 import pandas as pd
 import matplotlib
-matplotlib.use("Agg")  # save figures to files, no window needed
+
+# save figures to files
+matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 from torch.utils.data import Dataset, DataLoader  # same imports as hw3_skeleton.ipynb cell 70
 from urllib.parse import urlparse
@@ -95,17 +93,17 @@ def accuracy_from_logits(logits: torch.Tensor, targets: torch.Tensor) -> float:
 
 
 def train(
-    model: NewsClassifier,
-    texts_train: Sequence[str],
-    y_train: torch.Tensor,
-    texts_val: Sequence[str],
-    y_val: torch.Tensor,
-    *,
-    device: str = "cpu",
-    epochs: int = 5,
-    batch_size: int = 64,
-    lr: float = 1e-3,
-    weight_decay: float = 0.0,
+        model: NewsClassifier,
+        texts_train: Sequence[str],
+        y_train: torch.Tensor,
+        texts_val: Sequence[str],
+        y_val: torch.Tensor,
+        *,
+        device: str = "cpu",
+        epochs: int = 5,
+        batch_size: int = 64,
+        lr: float = 1e-3,
+        weight_decay: float = 0.0,
 ) -> dict:
     # ORIGINAL baseline training loop. Now only used to retrain the baseline
     # network (HashedTextClassifier) on our split, for the comparison.
@@ -162,7 +160,8 @@ def train(
             val_acc = accuracy_from_logits(val_logits, y_val.to(device))
         model.train()
 
-        print(f"Epoch {epoch:02d} | train loss {epoch_loss:.4f} acc {epoch_acc:.4f} | val loss {val_loss:.4f} acc {val_acc:.4f}")
+        print(
+            f"Epoch {epoch:02d} | train loss {epoch_loss:.4f} acc {epoch_acc:.4f} | val loss {val_loss:.4f} acc {val_acc:.4f}")
 
         # NEW: remember this epoch's numbers
         history["train_loss"].append(epoch_loss)
@@ -178,12 +177,7 @@ def train(
 # ===========================================================================
 
 def compute_metrics(pred_ids, true_ids):
-    """Accuracy, confusion matrix, precision and recall.
-
-    NBC (id 1) is treated as the "positive" class.
-    Sources: confusion matrix and accuracy, L08_Logistic Regression+Logistic
-    Regression.pdf p.12-14; precision and recall, L08 p.23-24.
-    """
+    # Accuracy, confusion matrix, precision and recall.
     pred_ids = np.array(pred_ids)
     true_ids = np.array(true_ids)
     tp = int(np.sum((pred_ids == 1) & (true_ids == 1)))
@@ -205,7 +199,6 @@ def compute_metrics(pred_ids, true_ids):
 
 
 def take_items(items, idx):
-    """Return [items[i] for every i in idx], written as a plain loop."""
     out = []
     for i in idx:
         out.append(items[i])
@@ -213,12 +206,7 @@ def take_items(items, idx):
 
 
 class UrlCountDataset(Dataset):
-    """A PyTorch Dataset of links, same pattern as STKDataset in hw3_skeleton.ipynb cell 75.
-
-    Each item is the bag-of-words count vector of one link (and its label).
-    The count vector is built only when the item is asked for, so we never
-    hold a full (N, 50000) matrix in memory.
-
+    """
     Args:
         id_lists: output of texts_to_bucket_ids (one list of bucket ids per link)
         labels: label ids (0 = FoxNews, 1 = NBC), or None when there are no labels
@@ -280,9 +268,6 @@ def train_one_epoch(model, dataloader, criterion, optimizer, device):
 
 def evaluate(model, dataloader, criterion, device):
     """
-    One pass over dataloader WITHOUT updating the model.
-    Same as evaluate in hw3_skeleton.ipynb cell 89.
-
     OUTPUT:
     avg_loss - float, the mean of the batch losses
     accuracy - float, the fraction of samples predicted correctly
@@ -310,11 +295,8 @@ def evaluate(model, dataloader, criterion, device):
 
 
 def predict_probs(model, id_lists, which, batch_size=500):
-    """Class probabilities of one sub-model (or the ensemble), as an (N, 2) numpy array.
-
-    Same pattern as predict in hw3_skeleton.ipynb cell 92: model.eval(),
-    torch.no_grad(), loop over a DataLoader with no labels, collect the results in a list.
-
+    """
+    Class probabilities of one sub-model (or the ensemble), as an (N, 2) numpy array.
     Args:
         which: "lr", "tree" or "ensemble"
     """
@@ -335,25 +317,7 @@ def predict_probs(model, id_lists, which, batch_size=500):
 
 
 def make_optimizer(model, optimizer_name, lr, weight_decay):
-    """NEW: build the optimizer for the logistic regression part.
-
-    Weights get L2 weight decay, the bias does not (L11_Neural Networks
-    (ctd)+K-Nearest Neighbors and Decision Trees.pdf p.17: "do not regularize
-    bias terms"); same parameter-group trick as hw2_skeleton.ipynb cell 50.
-
-    optimizer_name:
-      "sgd"   : plain mini-batch SGD, w <- w - lr * (gradient + weight_decay * w).
-                The extra weight_decay * w term is the gradient of the L2
-                penalty, i.e. "weight decay" (L06_Linear Regression (contd.).pdf p.21).
-                USED FOR THE FINAL MODEL.
-      "adamw" : AdamW (L10_Neural Networks (ctd).pdf p.42). Kept only as a
-                comparison experiment. Adam divides each weight's step by the size
-                of that weight's own past gradients, so a rare headline word gets
-                steps as large as the format tokens that appear in every link, so
-                LR leans more on topic words. (AdamW gets a higher validation
-                accuracy here, but our validation set has almost no NBC news links,
-                so that score cannot show this weakness.)
-    """
+    # NEW: build the optimizer for the logistic regression part.
     groups = [{"params": [model.linear.weight], "weight_decay": weight_decay},
               {"params": [model.linear.bias], "weight_decay": 0.0}]
     if optimizer_name == "adamw":
@@ -364,30 +328,18 @@ def make_optimizer(model, optimizer_name, lr, weight_decay):
 def train_logistic_regression(model, train_ids, y_train, val_ids, y_val,
                               lr, weight_decay, max_epochs, batch_size, checkpoint_path,
                               patience=3, optimizer_name="sgd"):
-    """Train the logistic regression part with mini-batch SGD + early stopping.
-
-    The epoch loop is the one in hw3_skeleton.ipynb cell 90 (train_one_epoch,
-    then evaluate, then record the history), plus early stopping.
-
-    - Loss: cross-entropy, nn.CrossEntropyLoss as in hw3_skeleton.ipynb cell 88
-      (softmax + negative log-likelihood, L08 p.7; for 2 classes this is the
-      logistic regression loss of L07 p.22).
-    - Mini-batch SGD: shuffled mini-batches from a DataLoader, L10_Neural Networks (ctd).pdf p.36.
-    - L2 regularization / weight decay on the weights but NOT on the bias,
-      L11_Neural Networks (ctd)+K-Nearest Neighbors and Decision Trees.pdf p.17
-      (see make_optimizer).
-    - Early stopping: save the checkpoint with the lowest validation loss and
-      stop when it has not improved for `patience` epochs, L11 p.24.
+    """
+    Train the logistic regression part with mini-batch SGD + early stopping.
 
     Returns:
         best_epoch: the epoch whose weights we kept
         history: per-epoch train/val loss and accuracy
     """
-    # Step 1: data loaders, shuffle the training data only (hw3_skeleton.ipynb cell 82)
+    # Step 1: data loaders, shuffle the training data only
     train_dataloader = DataLoader(UrlCountDataset(train_ids, y_train), batch_size=batch_size, shuffle=True)
     val_dataloader = DataLoader(UrlCountDataset(val_ids, y_val), batch_size=batch_size, shuffle=False)
 
-    # Step 2: loss and optimizer (weights get weight decay, the bias does not)
+    # Step 2: loss and optimizer
     criterion = nn.CrossEntropyLoss()
     optimizer = make_optimizer(model, optimizer_name, lr, weight_decay)
 
@@ -435,11 +387,7 @@ def train_logistic_regression_fixed_epochs(model, all_ids, all_y, lr, weight_dec
 
 
 def build_sparse_counts(id_lists):
-    """Bag-of-words counts as a sparse matrix, for sklearn's decision tree.
-
-    Same numbers as bucket_ids_to_counts, but only the non-zero entries are
-    stored (a dense 3840 x 50000 matrix would need about 1.5 GB).
-    """
+    # Bag-of-words counts as a sparse matrix for decision tree.
     rows = []
     cols = []
     values = []
@@ -448,29 +396,19 @@ def build_sparse_counts(id_lists):
             rows.append(i)
             cols.append(j)
             values.append(1.0)
-    # repeated (row, col) pairs are added up, which gives the counts
+    # gives the counts
     return csr_matrix((values, (rows, cols)), shape=(len(id_lists), NUM_BUCKETS))
 
 
 def choose_ccp_alpha(X_train, y_train, max_candidates=40):
     """Pick the pruning strength ccp_alpha by 5-fold cross-validated accuracy.
-
-    Same approach as best_ccp_alpha_f1 in hw2_skeleton.ipynb cell 72
-    (cost-complexity pruning is introduced in hw2_skeleton.ipynb cell 71).
-    Sources: pruning and "add a complexity penalty", L13_K-Nearest Neighbors
-    and Decision Trees (ctd.).pdf p.79-81; splits use the Gini index (sklearn's
-    default), L13 p.67; choosing tree hyperparameters by cross-validation, L13 p.79 and
-    L14_K-Nearest Neighbors and Decision Trees (ctd.).pdf p.26; k-fold
-    cross-validation, L04_Linear Regression (contd.).pdf p.22-23.
-
     If two alphas tie, we keep the LARGER one (the smaller, simpler tree).
     """
     clf = DecisionTreeClassifier(random_state=42)
     ccp_path = clf.cost_complexity_pruning_path(X_train, y_train)
     ccp_alpha_array = ccp_path.ccp_alphas
 
-    # The path can have hundreds of alphas; try at most max_candidates of them,
-    # spread evenly along the path, to keep the run time short.
+    # try at most max_candidates of them
     if len(ccp_alpha_array) > max_candidates:
         pick = np.linspace(0, len(ccp_alpha_array) - 1, max_candidates).astype(int)
         ccp_alpha_array = ccp_alpha_array[pick]
@@ -488,13 +426,7 @@ def choose_ccp_alpha(X_train, y_train, max_candidates=40):
 
 
 def copy_tree_into_model(model, tree_clf):
-    """Copy a fitted sklearn tree into the model's tensors, so it is saved in model.pt.
-
-    sklearn stores the tree as arrays (one entry per node):
-      children_left / children_right : child node numbers (-1 at a leaf)
-      feature / threshold            : the question asked at the node
-      value                          : class amounts of the training samples at the node
-    """
+    # Copy a fitted sklearn tree into the model's tensors, so it is saved in model.pt.
     t = tree_clf.tree_
     n_nodes = t.node_count
     if n_nodes > MAX_TREE_NODES:
@@ -505,13 +437,13 @@ def copy_tree_into_model(model, tree_clf):
             model.tree_left[k] = int(t.children_left[k])
             model.tree_right[k] = int(t.children_right[k])
             if t.children_left[k] == -1:
-                # leaf: sklearn uses -2 for "no feature"; store 0, it is never read
+                # leaf: -2: "no feature"; 0: "not read"
                 model.tree_feature[k] = 0
                 model.tree_threshold[k] = 0.0
             else:
                 model.tree_feature[k] = int(t.feature[k])
                 model.tree_threshold[k] = float(t.threshold[k])
-            # turn the class amounts into probabilities that sum to 1
+            # standardize class amounts into probabilities
             leaf_value = t.value[k][0]
             model.tree_prob[k, 0] = float(leaf_value[0] / leaf_value.sum())
             model.tree_prob[k, 1] = float(leaf_value[1] / leaf_value.sum())
@@ -530,7 +462,7 @@ def make_bucket_to_words(texts):
 
 
 def describe_model(model, tree_clf, bucket_to_words, num_words=10):
-    """Readable summary: the tree's rules and the logistic regression's strongest words."""
+    # Readable summary: the tree's rules and the logistic regression's strongest words.
     lines = []
 
     # The tree, with bucket numbers replaced by words
@@ -834,17 +766,27 @@ def main():
     # 7a. learning curves: baseline network vs our logistic regression
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4))
     lr_hist = best["history"]
-    ax1.plot(range(1, len(baseline_history["train_loss"]) + 1), baseline_history["train_loss"], "--", label="baseline train")
-    ax1.plot(range(1, len(baseline_history["val_loss"]) + 1), baseline_history["val_loss"], "--", label="baseline validation")
+    ax1.plot(range(1, len(baseline_history["train_loss"]) + 1), baseline_history["train_loss"], "--",
+             label="baseline train")
+    ax1.plot(range(1, len(baseline_history["val_loss"]) + 1), baseline_history["val_loss"], "--",
+             label="baseline validation")
     ax1.plot(range(1, len(lr_hist["train_loss"]) + 1), lr_hist["train_loss"], label="LR train")
     ax1.plot(range(1, len(lr_hist["val_loss"]) + 1), lr_hist["val_loss"], label="LR validation")
     ax1.axvline(best["best_epoch"], color="gray", linestyle=":", label="LR early-stopping epoch")
-    ax1.set_xlabel("epoch"); ax1.set_ylabel("loss"); ax1.set_title("Loss"); ax1.legend()
-    ax2.plot(range(1, len(baseline_history["train_acc"]) + 1), baseline_history["train_acc"], "--", label="baseline train")
-    ax2.plot(range(1, len(baseline_history["val_acc"]) + 1), baseline_history["val_acc"], "--", label="baseline validation")
+    ax1.set_xlabel("epoch");
+    ax1.set_ylabel("loss");
+    ax1.set_title("Loss");
+    ax1.legend()
+    ax2.plot(range(1, len(baseline_history["train_acc"]) + 1), baseline_history["train_acc"], "--",
+             label="baseline train")
+    ax2.plot(range(1, len(baseline_history["val_acc"]) + 1), baseline_history["val_acc"], "--",
+             label="baseline validation")
     ax2.plot(range(1, len(lr_hist["train_acc"]) + 1), lr_hist["train_acc"], label="LR train")
     ax2.plot(range(1, len(lr_hist["val_acc"]) + 1), lr_hist["val_acc"], label="LR validation")
-    ax2.set_xlabel("epoch"); ax2.set_ylabel("accuracy"); ax2.set_title("Accuracy"); ax2.legend()
+    ax2.set_xlabel("epoch");
+    ax2.set_ylabel("accuracy");
+    ax2.set_title("Accuracy");
+    ax2.legend()
     plt.tight_layout()
     plt.savefig(os.path.join(args.results_dir, "learning_curves.png"), dpi=150)
     plt.close()
