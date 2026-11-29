@@ -36,12 +36,6 @@ def _hash_token(token: str, mod: int) -> int:
 
 
 def texts_to_bag_inputs(texts: Sequence[str], num_buckets: int) -> Tuple[torch.Tensor, torch.Tensor]:
-    """
-    Build inputs for EmbeddingBag from a batch of texts.
-    Returns:
-      - token_ids: LongTensor of shape [N_tokens_in_batch]
-      - offsets: LongTensor of shape [batch_size]
-    """
     all_ids: List[int] = []
     offsets: List[int] = []
     running_total = 0
@@ -56,9 +50,6 @@ def texts_to_bag_inputs(texts: Sequence[str], num_buckets: int) -> Tuple[torch.T
 
 
 def encode_labels(labels: Sequence[str]) -> Tuple[torch.Tensor, dict]:
-    """
-    Map labels to ints. Expected labels: 'FoxNews' and 'NBC'.
-    """
     unique = sorted(list({str(l) for l in labels}))
     mapping = {lab: i for i, lab in enumerate(unique)}
     y = torch.tensor([mapping[str(l)] for l in labels], dtype=torch.long)
@@ -93,7 +84,6 @@ def train(
 
     n_train = len(texts_train)
     for epoch in range(1, epochs + 1):
-        # shuffle
         indices = np.random.permutation(n_train)
         epoch_loss = 0.0
         epoch_acc = 0.0
@@ -125,7 +115,6 @@ def train(
         epoch_loss /= max(1, steps)
         epoch_acc /= max(1, steps)
 
-        # Validation
         model.eval()
         with torch.no_grad():
             val_token_ids, val_offsets = texts_to_bag_inputs(texts_val, num_buckets)
@@ -151,21 +140,16 @@ def main():
 
     set_seed(args.seed)
 
-    # Load and prepare data
     texts, labels = prepare_data(args.csv)
     if len(texts) == 0:
         raise RuntimeError("No data produced by preprocess. Ensure URLs map to known outlets.")
 
     y_all, mapping = encode_labels(labels)
-    # Prefer class order FoxNews=0, NBC=1 if present
-    # (mapping is only used for training; saved model predicts indices)
 
     X_train, X_val, y_train, y_val = train_test_split(texts, y_all, test_size=0.2, random_state=args.seed, stratify=y_all)
 
-    # Build model
     model = NewsClassifier()
 
-    # Train
     train(
         model=model,
         texts_train=X_train,
@@ -179,7 +163,6 @@ def main():
         weight_decay=args.weight_decay,
     )
 
-    # Save full model object for easiest loading downstream
     out_dir = os.path.dirname(os.path.abspath(args.output))
     if out_dir and not os.path.exists(out_dir):
         os.makedirs(out_dir, exist_ok=True)
