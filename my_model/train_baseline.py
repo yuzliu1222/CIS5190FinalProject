@@ -570,9 +570,7 @@ def describe_model(model, tree_clf, bucket_to_words, num_words=10):
 #     parser.add_argument("--weight-decay", type=float, default=0.0)
 #     parser.add_argument("--seed", type=int, default=42)
 #     parser.add_argument("--device", type=str, default="cpu", choices=["cpu", "cuda"])
-#     parser.add_argument("--lr-refit-only", action="store_true",
-                        help="Refit SGD logistic regression with the selected settings and test once")
-    args = parser.parse_args()
+#     args = parser.parse_args()
 #
 #     set_seed(args.seed)
 #
@@ -621,6 +619,8 @@ def main():
     parser.add_argument("--max-epochs", type=int, default=30)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--lr-refit-only", action="store_true",
+                        help="Refit SGD logistic regression with the selected settings and test once")
     args = parser.parse_args()
 
     set_seed(args.seed)
