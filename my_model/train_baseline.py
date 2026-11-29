@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 import random
-import re
 from typing import List, Sequence, Tuple
 
 import numpy as np
@@ -18,7 +16,10 @@ from model import (
     NUM_BUCKETS,
     HashedTextClassifier,
     NewsClassifier,
+    _hash_token,
+    _simple_tokenize,
     bucket_ids_to_counts,
+    texts_to_bag_inputs,
     texts_to_bucket_ids,
 )
 from preprocess import _slug_to_text, prepare_data, url_to_text
@@ -39,32 +40,6 @@ def set_seed(seed: int = 42):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
-
-
-def _simple_tokenize(text: str) -> List[str]:
-    text = text.lower()
-    text = re.sub(r"[^a-z0-9]+", " ", text)
-    tokens = [t for t in text.split() if t]
-    return tokens
-
-
-def _hash_token(token: str, mod: int) -> int:
-    h = hashlib.md5(token.encode("utf-8")).hexdigest()
-    return int(h, 16) % mod
-
-
-def texts_to_bag_inputs(texts: Sequence[str], num_buckets: int) -> Tuple[torch.Tensor, torch.Tensor]:
-    all_ids: List[int] = []
-    offsets: List[int] = []
-    running_total = 0
-    for t in texts:
-        offsets.append(running_total)
-        ids = [_hash_token(tok, num_buckets) for tok in _simple_tokenize(t)] or [0]
-        all_ids.extend(ids)
-        running_total += len(ids)
-    token_ids_t = torch.tensor(all_ids, dtype=torch.long)
-    offsets_t = torch.tensor(offsets, dtype=torch.long)
-    return token_ids_t, offsets_t
 
 
 def encode_labels(labels: Sequence[str]) -> Tuple[torch.Tensor, dict]:
@@ -411,6 +386,57 @@ def describe_model(model, tree_clf, bucket_to_words, num_words=10):
 
 
 
+def select_lr_settings(args, train_ids, y_train, val_ids, y_val, checkpoint_path):
+    print("\n=== Logistic regression: hyperparameter search on the validation set ===")
+    lr_grid = [0.1, 0.3, 1.0]
+    weight_decay_grid = [0.0, 0.001, 0.01]
+    search_rows = []
+    max_score = 0
+    best = None
+    criterion = nn.CrossEntropyLoss()
+    val_dataloader = DataLoader(UrlCountDataset(val_ids, y_val), batch_size=args.batch_size, shuffle=False)
+    for lr in lr_grid:
+        for wd in weight_decay_grid:
+            set_seed(args.seed)
+            model = NewsClassifier()
+            best_epoch, history = train_logistic_regression(
+                model, train_ids, y_train, val_ids, y_val,
+                lr=lr, weight_decay=wd, max_epochs=args.max_epochs, batch_size=args.batch_size,
+                checkpoint_path=checkpoint_path)
+            val_loss, val_acc = evaluate(model, val_dataloader, criterion, "cpu")
+
+            print(f"lr={lr:<4} weight_decay={wd:<6} best epoch={best_epoch:2d} | "
+                  f"val loss {val_loss:.4f} acc {val_acc:.4f}")
+            search_rows.append({"lr": lr, "weight_decay": wd, "best_epoch": best_epoch,
+                                "val_loss": val_loss, "val_acc": val_acc})
+
+            if val_acc > max_score:
+                max_score = val_acc
+                best = {"lr": lr, "weight_decay": wd, "best_epoch": best_epoch,
+                        "val_acc": val_acc, "val_loss": val_loss,
+                        "model": model, "history": history}
+    pd.DataFrame(search_rows).to_csv(os.path.join(args.results_dir, "lr_search.csv"), index=False)
+    print(f"Chosen: lr={best['lr']}, weight_decay={best['weight_decay']}, epochs={best['best_epoch']}")
+    return best
+
+
+def refit_and_test_logistic_regression(args, best, texts, y_all, refit_idx, test_texts, y_test):
+    refit_ids = texts_to_bucket_ids(take_items(texts, refit_idx))
+    test_ids = texts_to_bucket_ids(test_texts)
+    set_seed(args.seed)
+    model = NewsClassifier()
+    train_logistic_regression_fixed_epochs(
+        model, refit_ids, y_all[refit_idx], lr=best["lr"], weight_decay=best["weight_decay"],
+        epochs=best["best_epoch"], batch_size=args.batch_size)
+    predictions = predict_probs(model, test_ids, "lr").argmax(axis=1)
+    metrics = compute_metrics(predictions, y_test)
+    pd.DataFrame([{"model": "Logistic regression (refit)", "set": "test", **metrics}]).to_csv(
+        os.path.join(args.results_dir, "lr_refit_metrics.csv"), index=False)
+    torch.save(model.linear.state_dict(), os.path.join(args.results_dir, "lr_refit_weights.pt"))
+    print(f"Logistic regression (refit): trained on {len(refit_idx)} examples, "
+          f"test accuracy {metrics['accuracy']:.4f} on {len(y_test)} examples")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Train LR + pruned decision tree and save model.pt")
     parser.add_argument("--csv", type=str, default="../url_train.csv", help="Path to url_train.csv")
@@ -502,53 +528,11 @@ def main():
             row.update(compute_metrics(preds, eval_sets[name][1]))
             results.append(row)
 
-    print("\n=== Logistic regression: hyperparameter search on the validation set ===")
-    lr_grid = [0.1, 0.3, 1.0]
-    weight_decay_grid = [0.0, 0.001, 0.01]
-    search_rows = []
-    max_score = 0
-    best = None
     checkpoint_path = os.path.join(args.results_dir, "best_lr_checkpoint.pt")
-    criterion = nn.CrossEntropyLoss()
-    val_dataloader = DataLoader(UrlCountDataset(val_ids, y_val), batch_size=args.batch_size, shuffle=False)
-    for lr in lr_grid:
-        for wd in weight_decay_grid:
-            set_seed(args.seed)
-            model = NewsClassifier()
-            best_epoch, history = train_logistic_regression(
-                model, train_ids, y_train, val_ids, y_val,
-                lr=lr, weight_decay=wd, max_epochs=args.max_epochs, batch_size=args.batch_size,
-                checkpoint_path=checkpoint_path)
-            val_loss, val_acc = evaluate(model, val_dataloader, criterion, "cpu")
-
-            print(f"lr={lr:<4} weight_decay={wd:<6} best epoch={best_epoch:2d} | "
-                  f"val loss {val_loss:.4f} acc {val_acc:.4f}")
-            search_rows.append({"lr": lr, "weight_decay": wd, "best_epoch": best_epoch,
-                                "val_loss": val_loss, "val_acc": val_acc})
-
-            if val_acc > max_score:
-                max_score = val_acc
-                best = {"lr": lr, "weight_decay": wd, "best_epoch": best_epoch,
-                        "val_acc": val_acc, "val_loss": val_loss,
-                        "model": model, "history": history}
-    pd.DataFrame(search_rows).to_csv(os.path.join(args.results_dir, "lr_search.csv"), index=False)
-    print(f"Chosen: lr={best['lr']}, weight_decay={best['weight_decay']}, epochs={best['best_epoch']}")
+    best = select_lr_settings(args, train_ids, y_train, val_ids, y_val, checkpoint_path)
     if args.lr_refit_only:
         refit_idx = np.concatenate((train_idx, val_idx))
-        refit_ids = texts_to_bucket_ids(take_items(texts, refit_idx))
-        test_ids = texts_to_bucket_ids(test_texts)
-        set_seed(args.seed)
-        model = NewsClassifier()
-        train_logistic_regression_fixed_epochs(
-            model, refit_ids, y_all[refit_idx], lr=best["lr"], weight_decay=best["weight_decay"],
-            epochs=best["best_epoch"], batch_size=args.batch_size)
-        predictions = predict_probs(model, test_ids, "lr").argmax(axis=1)
-        metrics = compute_metrics(predictions, y_test)
-        pd.DataFrame([{"model": "Logistic regression (refit)", "set": "test", **metrics}]).to_csv(
-            os.path.join(args.results_dir, "lr_refit_metrics.csv"), index=False)
-        torch.save(model.linear.state_dict(), os.path.join(args.results_dir, "lr_refit_weights.pt"))
-        print(f"Logistic regression (refit): trained on {len(refit_idx)} examples, "
-              f"test accuracy {metrics['accuracy']:.4f} on {len(test_idx)} examples")
+        refit_and_test_logistic_regression(args, best, texts, y_all, refit_idx, test_texts, y_test)
         return
 
     eval_model = best["model"]
