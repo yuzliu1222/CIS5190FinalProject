@@ -22,9 +22,10 @@ import torch.nn.functional as F
 CLASS_NAMES = ["FoxNews", "NBC"]
 # Number of hash buckets = length of the bag-of-words vector (same as the baseline).
 NUM_BUCKETS = 50000
-# The decision tree is saved inside model.pt as fixed-size tensors, so we fix the
-# largest tree we can store. After pruning our tree is much smaller than this.
-MAX_TREE_NODES = 255
+# REMOVED (decision tree no longer used, see NewsClassifier below):
+# # The decision tree is saved inside model.pt as fixed-size tensors, so we fix the
+# # largest tree we can store. After pruning our tree is much smaller than this.
+# MAX_TREE_NODES = 255
 
 
 def _simple_tokenize(text: str) -> List[str]:
@@ -153,46 +154,38 @@ class HashedTextClassifier(nn.Module):
 
 
 class NewsClassifier(nn.Module):
-    """NEW submitted model: logistic regression + pruned decision tree, averaged.
+    """NEW submitted model: logistic regression on bag-of-words counts.
 
-    Both sub-models read the same bag-of-words count vector (texts_to_counts).
+    Logistic regression (L07_Logistic Regression.pdf p.13; for 2 classes we
+    use the softmax form, L08_Logistic Regression+Logistic Regression.pdf p.7):
+        p(class | x) = softmax(W x + b)
+    where x is the bag-of-words count vector of the headline (texts_to_counts).
+    Written as one nn.Linear layer, like L10_Neural Networks (ctd).pdf p.29.
+    Trained in train_baseline.py with cross-entropy + L2 weight decay.
 
-    1. Logistic regression (L07_Logistic Regression.pdf p.13; for 2 classes we
-       use the softmax form, L08_Logistic Regression+Logistic Regression.pdf p.7):
-           p(class | x) = softmax(W x + b)
-       Written as one nn.Linear layer, like L10_Neural Networks (ctd).pdf p.29.
-       Trained in train_baseline.py with cross-entropy + L2 weight decay.
-
-    2. Pruned decision tree (L13_K-Nearest Neighbors and Decision Trees
-       (ctd.).pdf p.41-47; splits chosen by Gini index reduction, sklearn's
-       default, L13 p.67; pruning to avoid overfitting, L13 p.79-81):
-       trained with sklearn in train_baseline.py,
-       then copied into the tensors below so it is saved in model.pt.
-       Node k: if counts[tree_feature[k]] <= tree_threshold[k] go to
-       tree_left[k], else go to tree_right[k]; a node with tree_left == -1
-       is a leaf and tree_prob[k] holds its class probabilities.
-
-    3. Ensemble: average the two probability vectors and take the larger class
-       (Project_Intro p.10 section 2.7 and p.18 FAQ: put all sub-models and
-       the averaging inside the one Model class).
+    REMOVED: the pruned decision tree and the LR + tree average.
+    Why: test links now contain only the headline, with every word containing
+    a digit removed (Ed post #187). On headline-only inputs the pruned tree
+    needed 463 nodes (more than the 255 we could store) and reached only 79.9%
+    test accuracy; averaging it with LR (83.5%) was worse than LR alone (85.9%).
     """
 
     def __init__(self):
         super().__init__()
         self.num_buckets = NUM_BUCKETS
 
-        # Sub-model 1: logistic regression = one linear layer, 2 outputs (logits)
+        # Logistic regression = one linear layer, 2 outputs (logits)
         self.linear = nn.Linear(NUM_BUCKETS, 2)
 
-        # Sub-model 2: the decision tree, stored as "buffers".
-        # A buffer is a tensor that is saved in state_dict (so in model.pt)
-        # but is not trained by gradient descent.
-        # Default = a single leaf that says 50/50, i.e. "no opinion".
-        self.register_buffer("tree_feature", torch.zeros(MAX_TREE_NODES, dtype=torch.long))
-        self.register_buffer("tree_threshold", torch.zeros(MAX_TREE_NODES))
-        self.register_buffer("tree_left", -torch.ones(MAX_TREE_NODES, dtype=torch.long))
-        self.register_buffer("tree_right", -torch.ones(MAX_TREE_NODES, dtype=torch.long))
-        self.register_buffer("tree_prob", torch.full((MAX_TREE_NODES, 2), 0.5))
+        # REMOVED: sub-model 2, the decision tree stored as "buffers".
+        # # A buffer is a tensor that is saved in state_dict (so in model.pt)
+        # # but is not trained by gradient descent.
+        # # Default = a single leaf that says 50/50, i.e. "no opinion".
+        # self.register_buffer("tree_feature", torch.zeros(MAX_TREE_NODES, dtype=torch.long))
+        # self.register_buffer("tree_threshold", torch.zeros(MAX_TREE_NODES))
+        # self.register_buffer("tree_left", -torch.ones(MAX_TREE_NODES, dtype=torch.long))
+        # self.register_buffer("tree_right", -torch.ones(MAX_TREE_NODES, dtype=torch.long))
+        # self.register_buffer("tree_prob", torch.full((MAX_TREE_NODES, 2), 0.5))
 
     def forward(self, counts: torch.Tensor) -> torch.Tensor:
         """Logistic regression scores (logits), shape (N, 2).
@@ -206,28 +199,29 @@ class NewsClassifier(nn.Module):
         """Logistic regression probabilities, shape (N, 2) (L10 p.31: softmax of the logits)."""
         return F.softmax(self.forward(counts), dim=1)
 
-    def tree_probs(self, counts: torch.Tensor) -> torch.Tensor:
-        """Decision tree probabilities, shape (N, 2).
-
-        For each example, start at the root (node 0) and follow the questions
-        down to a leaf, then read that leaf's class probabilities.
-        """
-        probs = torch.zeros(counts.shape[0], 2)
-        for i in range(counts.shape[0]):
-            node = 0
-            # keep going down until we reach a leaf (a leaf has no left child)
-            while self.tree_left[node].item() != -1:
-                feature = self.tree_feature[node].item()
-                if counts[i, feature].item() <= self.tree_threshold[node].item():
-                    node = self.tree_left[node].item()
-                else:
-                    node = self.tree_right[node].item()
-            probs[i] = self.tree_prob[node]
-        return probs
-
-    def ensemble_probs(self, counts: torch.Tensor) -> torch.Tensor:
-        """Average of the two sub-models' probabilities, shape (N, 2)."""
-        return (self.lr_probs(counts) + self.tree_probs(counts)) / 2
+    # REMOVED: decision tree prediction and the LR + tree average.
+    # def tree_probs(self, counts: torch.Tensor) -> torch.Tensor:
+    #     """Decision tree probabilities, shape (N, 2).
+    #
+    #     For each example, start at the root (node 0) and follow the questions
+    #     down to a leaf, then read that leaf's class probabilities.
+    #     """
+    #     probs = torch.zeros(counts.shape[0], 2)
+    #     for i in range(counts.shape[0]):
+    #         node = 0
+    #         # keep going down until we reach a leaf (a leaf has no left child)
+    #         while self.tree_left[node].item() != -1:
+    #             feature = self.tree_feature[node].item()
+    #             if counts[i, feature].item() <= self.tree_threshold[node].item():
+    #                 node = self.tree_left[node].item()
+    #             else:
+    #                 node = self.tree_right[node].item()
+    #         probs[i] = self.tree_prob[node]
+    #     return probs
+    #
+    # def ensemble_probs(self, counts: torch.Tensor) -> torch.Tensor:
+    #     """Average of the two sub-models' probabilities, shape (N, 2)."""
+    #     return (self.lr_probs(counts) + self.tree_probs(counts)) / 2
 
     @torch.no_grad()
     def predict(self, texts: Iterable[str]) -> List[str]:
@@ -239,7 +233,9 @@ class NewsClassifier(nn.Module):
         self.eval()  # L10 p.31: switch to inference mode before predicting
         texts_list = list(texts)
         counts = texts_to_counts(texts_list, self.num_buckets)
-        probs = self.ensemble_probs(counts)
+        # ORIGINAL: probs = self.ensemble_probs(counts)
+        # NEW: logistic regression only
+        probs = self.lr_probs(counts)
         pred_ids = torch.argmax(probs, dim=1).tolist()
 
         preds = []

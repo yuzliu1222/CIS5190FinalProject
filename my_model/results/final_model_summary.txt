@@ -1,33 +1,24 @@
-lr=1.0, weight_decay=0.0, epochs=30, ccp_alpha=0.0009363801778857692
-
-Decision tree rules (class 0 = FoxNews, class 1 = NBC):
-|--- segcount3 <= 0.50
-|   |--- wellness <= 0.50
-|   |   |--- class: 0
-|   |--- wellness >  0.50
-|   |   |--- class: 1
-|--- segcount3 >  0.50
-|   |--- class: 1
+lr=1.0, weight_decay=0.0001, epochs=16
 
 Logistic regression: 10 words that push most towards FoxNews:
-  after                     -2.849
-  segcount2                 -2.212
-  trump/zero                -2.036
-  new                       -2.009
-  says                      -1.997
-  from                      -1.945
-  over                      -1.912
-  sheriffs/spends/us        -1.796
-  fox                       -1.730
-  scene/star                -1.682
+  after                     -3.902
+  over                      -3.274
+  fox                       -3.108
+  amid                      -3.017
+  against                   -2.860
+  before                    -2.793
+  dem/version               -2.785
+  could                     -2.682
+  buys/during               -2.596
+  illegal                   -2.586
 Logistic regression: 10 words that push most towards NBC:
-  segcount3                 +4.193
-  nbcidtoken/proposals      +3.038
-  awards                    +1.424
-  innovation/logo           +1.351
-  wellness                  +1.136
-  of                        +1.048
-  consumer                  +1.039
-  health                    +1.029
-  cyber                     +0.981
-  stories                   +0.975
+  desk/grooming             +2.420
+  are                       +2.147
+  notable                   +2.043
+  rundown                   +2.014
+  hantavirus                +1.912
+  was                       +1.900
+  updates                   +1.771
+  cornell                   +1.319
+  s/screaming               +1.256
+  trial                     +1.223

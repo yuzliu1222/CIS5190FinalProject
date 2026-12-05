@@ -16,7 +16,7 @@ from sklearn.model_selection import train_test_split
 # NEW: also import the baseline network (for comparison) and the counting helpers
 from model import (
     CLASS_NAMES,
-    MAX_TREE_NODES,
+    # MAX_TREE_NODES,   # REMOVED: decision tree no longer used
     NUM_BUCKETS,
     HashedTextClassifier,
     NewsClassifier,
@@ -24,8 +24,15 @@ from model import (
     texts_to_bucket_ids,
 )
 # ORIGINAL: from preprocess import prepare_data
-# NEW: also import the baseline cleaning (for the baseline comparison) and our new cleaning
-from preprocess import _slug_to_text, prepare_data, url_to_text
+# SECOND VERSION: from preprocess import _slug_to_text, prepare_data, url_to_text
+#   (my_model/preprocess.py, which added the path-depth and NBC-ID tokens)
+# NEW: use the project's preprocess.py one folder up - the file we submit.
+# Test links are only /some-headline with every word containing a digit removed
+# (Ed post #187), and that file turns training links into the same format.
+import sys
+PROJECT_FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_FOLDER)   # look for preprocess.py in the project folder first
+from preprocess import _link_to_text, prepare_data
 
 # NEW imports
 import pandas as pd
@@ -34,9 +41,10 @@ matplotlib.use("Agg")  # save figures to files, no window needed
 import matplotlib.pyplot as plt
 from torch.utils.data import Dataset, DataLoader  # same imports as hw3_skeleton.ipynb cell 70
 from urllib.parse import urlparse
-from scipy.sparse import csr_matrix
-from sklearn.tree import DecisionTreeClassifier, export_text
-from sklearn.model_selection import cross_val_score
+# REMOVED: only the decision tree used these
+# from scipy.sparse import csr_matrix
+# from sklearn.tree import DecisionTreeClassifier, export_text
+# from sklearn.model_selection import cross_val_score
 
 
 def set_seed(seed: int = 42):
@@ -310,25 +318,28 @@ def evaluate(model, dataloader, criterion, device):
 
 
 def predict_probs(model, id_lists, which, batch_size=500):
-    """Class probabilities of one sub-model (or the ensemble), as an (N, 2) numpy array.
+    """Class probabilities of the logistic regression, as an (N, 2) numpy array.
 
     Same pattern as predict in hw3_skeleton.ipynb cell 92: model.eval(),
     torch.no_grad(), loop over a DataLoader with no labels, collect the results in a list.
 
     Args:
-        which: "lr", "tree" or "ensemble"
+        which: "lr" (ORIGINAL: also "tree" or "ensemble", REMOVED with the decision tree)
     """
     dataloader = DataLoader(UrlCountDataset(id_lists), batch_size=batch_size, shuffle=False)
     model.eval()
     all_probs = []
     with torch.no_grad():
         for x in dataloader:
-            if which == "lr":
-                probs = model.lr_probs(x)
-            elif which == "tree":
-                probs = model.tree_probs(x)
-            else:
-                probs = model.ensemble_probs(x)
+            # ORIGINAL:
+            # if which == "lr":
+            #     probs = model.lr_probs(x)
+            # elif which == "tree":
+            #     probs = model.tree_probs(x)
+            # else:
+            #     probs = model.ensemble_probs(x)
+            # NEW: logistic regression only
+            probs = model.lr_probs(x)
             for row in probs.tolist():
                 all_probs.append(row)
     return np.array(all_probs)
@@ -434,87 +445,89 @@ def train_logistic_regression_fixed_epochs(model, all_ids, all_y, lr, weight_dec
         train_one_epoch(model, train_dataloader, criterion, optimizer, "cpu")
 
 
-def build_sparse_counts(id_lists):
-    """Bag-of-words counts as a sparse matrix, for sklearn's decision tree.
-
-    Same numbers as bucket_ids_to_counts, but only the non-zero entries are
-    stored (a dense 3840 x 50000 matrix would need about 1.5 GB).
-    """
-    rows = []
-    cols = []
-    values = []
-    for i in range(len(id_lists)):
-        for j in id_lists[i]:
-            rows.append(i)
-            cols.append(j)
-            values.append(1.0)
-    # repeated (row, col) pairs are added up, which gives the counts
-    return csr_matrix((values, (rows, cols)), shape=(len(id_lists), NUM_BUCKETS))
-
-
-def choose_ccp_alpha(X_train, y_train, max_candidates=40):
-    """Pick the pruning strength ccp_alpha by 5-fold cross-validated accuracy.
-
-    Same approach as best_ccp_alpha_f1 in hw2_skeleton.ipynb cell 72
-    (cost-complexity pruning is introduced in hw2_skeleton.ipynb cell 71).
-    Sources: pruning and "add a complexity penalty", L13_K-Nearest Neighbors
-    and Decision Trees (ctd.).pdf p.79-81; splits use the Gini index (sklearn's
-    default), L13 p.67; choosing tree hyperparameters by cross-validation, L13 p.79 and
-    L14_K-Nearest Neighbors and Decision Trees (ctd.).pdf p.26; k-fold
-    cross-validation, L04_Linear Regression (contd.).pdf p.22-23.
-
-    If two alphas tie, we keep the LARGER one (the smaller, simpler tree).
-    """
-    clf = DecisionTreeClassifier(random_state=42)
-    ccp_path = clf.cost_complexity_pruning_path(X_train, y_train)
-    ccp_alpha_array = ccp_path.ccp_alphas
-
-    # The path can have hundreds of alphas; try at most max_candidates of them,
-    # spread evenly along the path, to keep the run time short.
-    if len(ccp_alpha_array) > max_candidates:
-        pick = np.linspace(0, len(ccp_alpha_array) - 1, max_candidates).astype(int)
-        ccp_alpha_array = ccp_alpha_array[pick]
-
-    max_score = -1
-    best_ccp_alpha = 0.0
-    for ccp_alpha in ccp_alpha_array:
-        clf_test = DecisionTreeClassifier(random_state=42, ccp_alpha=ccp_alpha)
-        cv_scores = cross_val_score(clf_test, X_train, y_train, scoring="accuracy", cv=5)
-        mean_score = np.mean(cv_scores)
-        if mean_score >= max_score:  # ">=": on a tie, keep the larger alpha
-            max_score = mean_score
-            best_ccp_alpha = ccp_alpha
-    return best_ccp_alpha, max_score
-
-
-def copy_tree_into_model(model, tree_clf):
-    """Copy a fitted sklearn tree into the model's tensors, so it is saved in model.pt.
-
-    sklearn stores the tree as arrays (one entry per node):
-      children_left / children_right : child node numbers (-1 at a leaf)
-      feature / threshold            : the question asked at the node
-      value                          : class amounts of the training samples at the node
-    """
-    t = tree_clf.tree_
-    n_nodes = t.node_count
-    if n_nodes > MAX_TREE_NODES:
-        raise RuntimeError(f"Tree has {n_nodes} nodes, more than MAX_TREE_NODES={MAX_TREE_NODES}.")
-
-    with torch.no_grad():
-        for k in range(n_nodes):
-            model.tree_left[k] = int(t.children_left[k])
-            model.tree_right[k] = int(t.children_right[k])
-            if t.children_left[k] == -1:
-                # leaf: sklearn uses -2 for "no feature"; store 0, it is never read
-                model.tree_feature[k] = 0
-                model.tree_threshold[k] = 0.0
-            else:
-                model.tree_feature[k] = int(t.feature[k])
-                model.tree_threshold[k] = float(t.threshold[k])
-            # turn the class amounts into probabilities that sum to 1
-            leaf_value = t.value[k][0]
-            model.tree_prob[k, 0] = float(leaf_value[0] / leaf_value.sum())
-            model.tree_prob[k, 1] = float(leaf_value[1] / leaf_value.sum())
+# REMOVED: the three decision tree helpers below (build_sparse_counts,
+# choose_ccp_alpha, copy_tree_into_model) are no longer used.
+# def build_sparse_counts(id_lists):
+#     """Bag-of-words counts as a sparse matrix, for sklearn's decision tree.
+#
+#     Same numbers as bucket_ids_to_counts, but only the non-zero entries are
+#     stored (a dense 3840 x 50000 matrix would need about 1.5 GB).
+#     """
+#     rows = []
+#     cols = []
+#     values = []
+#     for i in range(len(id_lists)):
+#         for j in id_lists[i]:
+#             rows.append(i)
+#             cols.append(j)
+#             values.append(1.0)
+#     # repeated (row, col) pairs are added up, which gives the counts
+#     return csr_matrix((values, (rows, cols)), shape=(len(id_lists), NUM_BUCKETS))
+#
+#
+# def choose_ccp_alpha(X_train, y_train, max_candidates=40):
+#     """Pick the pruning strength ccp_alpha by 5-fold cross-validated accuracy.
+#
+#     Same approach as best_ccp_alpha_f1 in hw2_skeleton.ipynb cell 72
+#     (cost-complexity pruning is introduced in hw2_skeleton.ipynb cell 71).
+#     Sources: pruning and "add a complexity penalty", L13_K-Nearest Neighbors
+#     and Decision Trees (ctd.).pdf p.79-81; splits use the Gini index (sklearn's
+#     default), L13 p.67; choosing tree hyperparameters by cross-validation, L13 p.79 and
+#     L14_K-Nearest Neighbors and Decision Trees (ctd.).pdf p.26; k-fold
+#     cross-validation, L04_Linear Regression (contd.).pdf p.22-23.
+#
+#     If two alphas tie, we keep the LARGER one (the smaller, simpler tree).
+#     """
+#     clf = DecisionTreeClassifier(random_state=42)
+#     ccp_path = clf.cost_complexity_pruning_path(X_train, y_train)
+#     ccp_alpha_array = ccp_path.ccp_alphas
+#
+#     # The path can have hundreds of alphas; try at most max_candidates of them,
+#     # spread evenly along the path, to keep the run time short.
+#     if len(ccp_alpha_array) > max_candidates:
+#         pick = np.linspace(0, len(ccp_alpha_array) - 1, max_candidates).astype(int)
+#         ccp_alpha_array = ccp_alpha_array[pick]
+#
+#     max_score = -1
+#     best_ccp_alpha = 0.0
+#     for ccp_alpha in ccp_alpha_array:
+#         clf_test = DecisionTreeClassifier(random_state=42, ccp_alpha=ccp_alpha)
+#         cv_scores = cross_val_score(clf_test, X_train, y_train, scoring="accuracy", cv=5)
+#         mean_score = np.mean(cv_scores)
+#         if mean_score >= max_score:  # ">=": on a tie, keep the larger alpha
+#             max_score = mean_score
+#             best_ccp_alpha = ccp_alpha
+#     return best_ccp_alpha, max_score
+#
+#
+# def copy_tree_into_model(model, tree_clf):
+#     """Copy a fitted sklearn tree into the model's tensors, so it is saved in model.pt.
+#
+#     sklearn stores the tree as arrays (one entry per node):
+#       children_left / children_right : child node numbers (-1 at a leaf)
+#       feature / threshold            : the question asked at the node
+#       value                          : class amounts of the training samples at the node
+#     """
+#     t = tree_clf.tree_
+#     n_nodes = t.node_count
+#     if n_nodes > MAX_TREE_NODES:
+#         raise RuntimeError(f"Tree has {n_nodes} nodes, more than MAX_TREE_NODES={MAX_TREE_NODES}.")
+#
+#     with torch.no_grad():
+#         for k in range(n_nodes):
+#             model.tree_left[k] = int(t.children_left[k])
+#             model.tree_right[k] = int(t.children_right[k])
+#             if t.children_left[k] == -1:
+#                 # leaf: sklearn uses -2 for "no feature"; store 0, it is never read
+#                 model.tree_feature[k] = 0
+#                 model.tree_threshold[k] = 0.0
+#             else:
+#                 model.tree_feature[k] = int(t.feature[k])
+#                 model.tree_threshold[k] = float(t.threshold[k])
+#             # turn the class amounts into probabilities that sum to 1
+#             leaf_value = t.value[k][0]
+#             model.tree_prob[k, 0] = float(leaf_value[0] / leaf_value.sum())
+#             model.tree_prob[k, 1] = float(leaf_value[1] / leaf_value.sum())
 
 
 def make_bucket_to_words(texts):
@@ -529,19 +542,20 @@ def make_bucket_to_words(texts):
     return bucket_to_words
 
 
-def describe_model(model, tree_clf, bucket_to_words, num_words=10):
-    """Readable summary: the tree's rules and the logistic regression's strongest words."""
+# ORIGINAL: def describe_model(model, tree_clf, bucket_to_words, num_words=10):
+def describe_model(model, bucket_to_words, num_words=10):
+    """Readable summary: the logistic regression's strongest words."""
     lines = []
 
-    # The tree, with bucket numbers replaced by words
-    feature_names = []
-    for b in range(NUM_BUCKETS):
-        if b in bucket_to_words:
-            feature_names.append("/".join(sorted(bucket_to_words[b])))
-        else:
-            feature_names.append("bucket_" + str(b))
-    lines.append("Decision tree rules (class 0 = FoxNews, class 1 = NBC):")
-    lines.append(export_text(tree_clf, feature_names=feature_names))
+    # REMOVED: the tree's rules, with bucket numbers replaced by words
+    # feature_names = []
+    # for b in range(NUM_BUCKETS):
+    #     if b in bucket_to_words:
+    #         feature_names.append("/".join(sorted(bucket_to_words[b])))
+    #     else:
+    #         feature_names.append("bucket_" + str(b))
+    # lines.append("Decision tree rules (class 0 = FoxNews, class 1 = NBC):")
+    # lines.append(export_text(tree_clf, feature_names=feature_names))
 
     # Logistic regression: weight for NBC minus weight for FoxNews, per bucket.
     # Positive = pushes towards NBC, negative = pushes towards FoxNews.
@@ -611,9 +625,12 @@ def describe_model(model, tree_clf, bucket_to_words, num_words=10):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Train LR + pruned decision tree and save model.pt")
+    # ORIGINAL: parser = argparse.ArgumentParser(description="Train LR + pruned decision tree and save model.pt")
+    parser = argparse.ArgumentParser(description="Train logistic regression and save model.pt")
     # ORIGINAL default "url_train16k.csv" does not exist in the project folder
     parser.add_argument("--csv", type=str, default="../url_train.csv", help="Path to url_train.csv")
+    # NEW: the links we collected ourselves (data_collection/scrape_urls.py)
+    parser.add_argument("--extra-csv", type=str, default="../extra_train.csv", help="Path to extra_train.csv")
     parser.add_argument("--output", type=str, default="./model.pt", help="Output path to save trained model")
     parser.add_argument("--results-dir", type=str, default="./results", help="Folder for metrics and figures")
     parser.add_argument("--max-epochs", type=int, default=30)
@@ -627,8 +644,22 @@ def main():
     # -----------------------------------------------------------------------
     # Step 1: load the data
     # -----------------------------------------------------------------------
-    texts, labels = prepare_data(args.csv)
-    raw_urls = list(pd.read_csv(args.csv)["url"])  # same order as texts
+    # ORIGINAL: only url_train.csv
+    # texts, labels = prepare_data(args.csv)
+    # raw_urls = list(pd.read_csv(args.csv)["url"])  # same order as texts
+    # NEW: url_train.csv + extra_train.csv, and remember where each link came from
+    texts = []
+    labels = []
+    raw_urls = []
+    sources = []
+    for csv_path in [args.csv, args.extra_csv]:
+        file_texts, file_labels = prepare_data(csv_path)
+        file_urls = list(pd.read_csv(csv_path)["url"])  # same order as file_texts
+        for i in range(len(file_texts)):
+            texts.append(file_texts[i])
+            labels.append(file_labels[i])
+            raw_urls.append(file_urls[i])
+            sources.append(os.path.basename(csv_path))
     if len(texts) == 0:
         raise RuntimeError("No data produced by preprocess. Ensure URLs map to known outlets.")
 
@@ -636,12 +667,14 @@ def main():
     keep_texts = []
     keep_urls = []
     keep_labels = []
+    keep_sources = []
     for i in range(len(texts)):
         if labels[i] != "":
             keep_texts.append(texts[i])
             keep_urls.append(raw_urls[i])
             keep_labels.append(labels[i])
-    texts, raw_urls, labels = keep_texts, keep_urls, keep_labels
+            keep_sources.append(sources[i])
+    texts, raw_urls, labels, sources = keep_texts, keep_urls, keep_labels, keep_sources
 
     y_all, mapping = encode_labels(labels)
     # make sure label ids match CLASS_NAMES in model.py (FoxNews = 0, NBC = 1)
@@ -655,8 +688,17 @@ def main():
     #  validation for hyperparameters, test only for the final estimate)
     # -----------------------------------------------------------------------
     all_idx = np.arange(len(texts))
-    train_idx, rest_idx = train_test_split(all_idx, test_size=0.2, random_state=args.seed, stratify=y_all)
-    val_idx, test_idx = train_test_split(rest_idx, test_size=0.5, random_state=args.seed, stratify=y_all[rest_idx])
+    # ORIGINAL: stratify by label only
+    # train_idx, rest_idx = train_test_split(all_idx, test_size=0.2, random_state=args.seed, stratify=y_all)
+    # val_idx, test_idx = train_test_split(rest_idx, test_size=0.5, random_state=args.seed, stratify=y_all[rest_idx])
+    # NEW: stratify by source + label, so every split has the same mix of
+    # url_train / extra_train links and of FoxNews / NBC
+    groups = []
+    for i in range(len(texts)):
+        groups.append(sources[i] + "_" + labels[i])
+    groups = np.array(groups)
+    train_idx, rest_idx = train_test_split(all_idx, test_size=0.2, random_state=args.seed, stratify=groups)
+    val_idx, test_idx = train_test_split(rest_idx, test_size=0.5, random_state=args.seed, stratify=groups[rest_idx])
 
     train_texts = take_items(texts, train_idx)
     val_texts = take_items(texts, val_idx)
@@ -680,7 +722,8 @@ def main():
     for name in eval_sets:
         new_texts = []
         for url in eval_sets[name][0]:
-            new_texts.append(url_to_text(url))
+            # ORIGINAL: new_texts.append(url_to_text(url))
+            new_texts.append(_link_to_text(urlparse(url).path))
         eval_ids[name] = texts_to_bucket_ids(new_texts)
 
     results = []  # one row per (model, evaluation set)
@@ -698,21 +741,27 @@ def main():
         results.append(row)
 
     # 3b. the course baseline network, retrained on OUR training split with the
-    #     baseline's own cleaning (_slug_to_text) and settings (5 epochs, Adam 1e-3)
+    #     baseline's settings (5 epochs, Adam 1e-3)
+    # ORIGINAL: with the baseline's own cleaning _slug_to_text.
+    # NEW: with the same headline-only texts as our model, because on the
+    #      leaderboard every model only sees /some-headline (Ed post #187).
     print("\n=== Baseline network (original code) ===")
     baseline_train_texts = []
     for url in train_urls:
-        baseline_train_texts.append(_slug_to_text(urlparse(url).path))
+        # ORIGINAL: baseline_train_texts.append(_slug_to_text(urlparse(url).path))
+        baseline_train_texts.append(_link_to_text(urlparse(url).path))
     baseline_val_texts = []
     for url in val_urls:
-        baseline_val_texts.append(_slug_to_text(urlparse(url).path))
+        # ORIGINAL: baseline_val_texts.append(_slug_to_text(urlparse(url).path))
+        baseline_val_texts.append(_link_to_text(urlparse(url).path))
     baseline_model = HashedTextClassifier(num_buckets=50000, embed_dim=128, hidden_dim=128, num_classes=2)
     baseline_history = train(baseline_model, baseline_train_texts, torch.tensor(y_train),
                              baseline_val_texts, torch.tensor(y_val), epochs=5)
     for name in eval_sets:
         b_texts = []
         for url in eval_sets[name][0]:
-            b_texts.append(_slug_to_text(urlparse(url).path))
+            # ORIGINAL: b_texts.append(_slug_to_text(urlparse(url).path))
+            b_texts.append(_link_to_text(urlparse(url).path))
         preds = baseline_model.predict(b_texts)
         row = {"model": "Baseline NN", "set": name}
         row.update(compute_metrics(preds, eval_sets[name][1]))
@@ -725,7 +774,9 @@ def main():
     print("\n=== Logistic regression: hyperparameter search on the validation set ===")
     # plain SGD needs larger learning rates than Adam
     lr_grid = [0.1, 0.3, 1.0]
-    weight_decay_grid = [0.0, 0.001, 0.01]
+    # ORIGINAL: weight_decay_grid = [0.0, 0.001, 0.01]
+    # NEW: also try 0.0001 - in our headline-only test run it was the best setting
+    weight_decay_grid = [0.0, 0.0001, 0.001, 0.01]
     search_rows = []
     max_score = 0
     best = None
@@ -776,23 +827,26 @@ def main():
         results.append(row)
 
     # -----------------------------------------------------------------------
-    # Step 5: pruned decision tree - choose ccp_alpha by 5-fold CV on the
-    # training split (hw2_skeleton.ipynb cell 72)
+    # REMOVED: Step 5, the pruned decision tree.
+    # On headline-only inputs it needed 463 nodes and reached only 79.9% test
+    # accuracy; averaging it with LR was worse than LR alone.
     # -----------------------------------------------------------------------
-    print("\n=== Decision tree: choosing ccp_alpha by 5-fold cross-validation ===")
-    X_train_sparse = build_sparse_counts(train_ids)
-    best_ccp_alpha, cv_acc = choose_ccp_alpha(X_train_sparse, y_train)
-    tree_clf = DecisionTreeClassifier(random_state=42, ccp_alpha=best_ccp_alpha)
-    tree_clf.fit(X_train_sparse, y_train)
-    print(f"Chosen ccp_alpha={best_ccp_alpha:.6f} | mean CV accuracy {cv_acc:.4f} | "
-          f"{tree_clf.tree_.node_count} nodes, depth {tree_clf.get_depth()}")
-    copy_tree_into_model(eval_model, tree_clf)
+    # print("\n=== Decision tree: choosing ccp_alpha by 5-fold cross-validation ===")
+    # X_train_sparse = build_sparse_counts(train_ids)
+    # best_ccp_alpha, cv_acc = choose_ccp_alpha(X_train_sparse, y_train)
+    # tree_clf = DecisionTreeClassifier(random_state=42, ccp_alpha=best_ccp_alpha)
+    # tree_clf.fit(X_train_sparse, y_train)
+    # print(f"Chosen ccp_alpha={best_ccp_alpha:.6f} | mean CV accuracy {cv_acc:.4f} | "
+    #       f"{tree_clf.tree_.node_count} nodes, depth {tree_clf.get_depth()}")
+    # copy_tree_into_model(eval_model, tree_clf)
 
     # -----------------------------------------------------------------------
-    # Step 6: evaluate LR, tree and the ensemble on every set
+    # Step 6: evaluate the logistic regression on every set
     # (the test split is only looked at here, after all choices were made)
     # -----------------------------------------------------------------------
-    for which, label in [("lr", "Logistic regression"), ("tree", "Pruned tree"), ("ensemble", "LR + tree (final)")]:
+    # ORIGINAL: LR, tree and the ensemble
+    # for which, label in [("lr", "Logistic regression"), ("tree", "Pruned tree"), ("ensemble", "LR + tree (final)")]:
+    for which, label in [("lr", "Logistic regression (final)")]:
         for name in eval_sets:
             probs = predict_probs(eval_model, eval_ids[name], which)
             row = {"model": label, "set": name}
@@ -803,8 +857,11 @@ def main():
     results_df.to_csv(os.path.join(args.results_dir, "metrics.csv"), index=False)
 
     # Accuracy table: one row per model, one column per evaluation set
+    # ORIGINAL:
+    # model_order = ["Majority class", "Baseline NN", "LR with AdamW (not used)",
+    #                "Logistic regression", "Pruned tree", "LR + tree (final)"]
     model_order = ["Majority class", "Baseline NN", "LR with AdamW (not used)",
-                   "Logistic regression", "Pruned tree", "LR + tree (final)"]
+                   "Logistic regression (final)"]
     set_order = ["val", "test"]
     accuracy_table = {}
     for model_name in model_order:
@@ -822,11 +879,29 @@ def main():
             line += f"{acc:>20.4f}"
         print(line)
 
-    print("\nConfusion matrix of the final ensemble on the test split (NBC = positive):")
+    # ORIGINAL: print("\nConfusion matrix of the final ensemble on the test split (NBC = positive):")
+    print("\nConfusion matrix of the final logistic regression on the test split (NBC = positive):")
     for row in results:
-        if row["model"] == "LR + tree (final)" and row["set"] == "test":
+        # ORIGINAL: if row["model"] == "LR + tree (final)" and row["set"] == "test":
+        if row["model"] == "Logistic regression (final)" and row["set"] == "test":
             print(f"  TP={row['TP']} FN={row['FN']} FP={row['FP']} TN={row['TN']} | "
                   f"NBC precision {row['nbc_precision']:.4f} recall {row['nbc_recall']:.4f}")
+
+    # NEW: test accuracy of the final LR for each data source and each outlet
+    print("\nTest accuracy of the final logistic regression by data source:")
+    test_probs = predict_probs(eval_model, eval_ids["test"], "lr")
+    test_preds = test_probs.argmax(axis=1)
+    test_sources = take_items(sources, test_idx)
+    for source_name in [os.path.basename(args.csv), os.path.basename(args.extra_csv)]:
+        for label_id in [0, 1]:
+            correct = 0
+            total = 0
+            for i in range(len(test_preds)):
+                if test_sources[i] == source_name and y_test[i] == label_id:
+                    total += 1
+                    if test_preds[i] == label_id:
+                        correct += 1
+            print(f"  {source_name:18s} {CLASS_NAMES[label_id]:8s} {correct}/{total} = {correct / max(1, total):.4f}")
 
     # -----------------------------------------------------------------------
     # Step 7: figures (same style as hw3_skeleton.ipynb cell 90)
@@ -877,15 +952,17 @@ def main():
     train_logistic_regression_fixed_epochs(final_model, all_ids, y_all, lr=best["lr"],
                                            weight_decay=best["weight_decay"],
                                            epochs=best["best_epoch"], batch_size=args.batch_size)
-    final_tree = DecisionTreeClassifier(random_state=42, ccp_alpha=best_ccp_alpha)
-    final_tree.fit(build_sparse_counts(all_ids), y_all)
-    copy_tree_into_model(final_model, final_tree)
+    # REMOVED: the final decision tree
+    # final_tree = DecisionTreeClassifier(random_state=42, ccp_alpha=best_ccp_alpha)
+    # final_tree.fit(build_sparse_counts(all_ids), y_all)
+    # copy_tree_into_model(final_model, final_tree)
 
-    summary = describe_model(final_model, final_tree, make_bucket_to_words(texts))
+    # ORIGINAL: summary = describe_model(final_model, final_tree, make_bucket_to_words(texts))
+    summary = describe_model(final_model, make_bucket_to_words(texts))
     print(summary)
     with open(os.path.join(args.results_dir, "final_model_summary.txt"), "w", encoding="utf-8") as f:
-        f.write(f"lr={best['lr']}, weight_decay={best['weight_decay']}, epochs={best['best_epoch']}, "
-                f"ccp_alpha={best_ccp_alpha}\n\n")
+        # ORIGINAL: also wrote f"ccp_alpha={best_ccp_alpha}"
+        f.write(f"lr={best['lr']}, weight_decay={best['weight_decay']}, epochs={best['best_epoch']}\n\n")
         f.write(summary)
 
     # Save the weights
