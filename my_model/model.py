@@ -2,30 +2,20 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Iterable, List, Sequence
+from typing import Iterable, List
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# ORIGINAL: these three imports were never used in the baseline, so they are
-# commented out (the leaderboard only needs torch for this file).
-# from sklearn.feature_extraction.text import TfidfVectorizer
-# from sklearn.linear_model import LogisticRegression
-# from sklearn.pipeline import Pipeline
-
 
 # ---------------------------------------------------------------------------
-# NEW: constants shared by the model and the training script
+# Constants shared by the model and the training script
 # ---------------------------------------------------------------------------
 # Class order used everywhere: index 0 = FoxNews, index 1 = NBC.
 CLASS_NAMES = ["FoxNews", "NBC"]
 # Number of hash buckets = length of the bag-of-words vector (same as the baseline).
 NUM_BUCKETS = 50000
-# REMOVED (decision tree no longer used, see NewsClassifier below):
-# # The decision tree is saved inside model.pt as fixed-size tensors, so we fix the
-# # largest tree we can store. After pruning our tree is much smaller than this.
-# MAX_TREE_NODES = 255
 
 
 def _simple_tokenize(text: str) -> List[str]:
@@ -42,8 +32,8 @@ def _hash_token(token: str, mod: int) -> int:
     return int(h, 16) % mod
 
 
-def texts_to_bucket_ids(texts: Sequence[str], num_buckets: int = NUM_BUCKETS) -> List[List[int]]:
-    """NEW: tokenize each text and hash every token to a bucket number.
+def texts_to_bucket_ids(texts, num_buckets=NUM_BUCKETS):
+    """Tokenize each text and hash every token to a bucket number.
 
     Uses the baseline's tokenizer and hashing trick (tested baseline/model.py,
     _simple_tokenize and _hash_token), so no vocabulary has to be stored.
@@ -64,8 +54,8 @@ def texts_to_bucket_ids(texts: Sequence[str], num_buckets: int = NUM_BUCKETS) ->
     return id_lists
 
 
-def bucket_ids_to_counts(id_lists: Sequence[List[int]], num_buckets: int = NUM_BUCKETS) -> torch.Tensor:
-    """NEW: build the bag-of-words count vectors from bucket ids.
+def bucket_ids_to_counts(id_lists, num_buckets=NUM_BUCKETS):
+    """Build the bag-of-words count vectors from bucket ids.
 
     Entry [i, j] = how many tokens of text i fall into bucket j. This is the
     bag-of-words feature map: "number of occurrences of word in the document"
@@ -85,17 +75,17 @@ def bucket_ids_to_counts(id_lists: Sequence[List[int]], num_buckets: int = NUM_B
     return counts
 
 
-def texts_to_counts(texts: Sequence[str], num_buckets: int = NUM_BUCKETS) -> torch.Tensor:
-    """NEW: texts -> bag-of-words count vectors, shape (N, num_buckets)."""
+def texts_to_counts(texts, num_buckets=NUM_BUCKETS):
+    """Texts -> bag-of-words count vectors, shape (N, num_buckets)."""
     id_lists = texts_to_bucket_ids(texts, num_buckets)
     return bucket_ids_to_counts(id_lists, num_buckets)
 
 
 class HashedTextClassifier(nn.Module):
     """
-    ORIGINAL baseline model, kept unchanged.
-    It is no longer the submitted model; train_baseline.py retrains it on the
-    same data split so we can compare our new model against it.
+    The course baseline model, unchanged.
+    It is not the submitted model; train_baseline.py retrains it on the same
+    data split so we can compare our model against it.
 
     Simple neural baseline:
     - Tokenization: regex-based
@@ -143,18 +133,8 @@ class HashedTextClassifier(nn.Module):
         return preds.cpu().tolist()
 
 
-# ORIGINAL: the submitted model was the baseline network.
-# class NewsClassifier(HashedTextClassifier):
-#     """
-#     Backward-compatible name expected by the evaluator. Inherits the hashed classifier.
-#     """
-#
-#     def __init__(self):
-#         super().__init__(num_buckets=50000, embed_dim=128, hidden_dim=128, num_classes=2)
-
-
 class NewsClassifier(nn.Module):
-    """NEW submitted model: logistic regression on bag-of-words counts.
+    """Submitted model: logistic regression on bag-of-words counts.
 
     Logistic regression (L07_Logistic Regression.pdf p.13; for 2 classes we
     use the softmax form, L08_Logistic Regression+Logistic Regression.pdf p.7):
@@ -163,11 +143,10 @@ class NewsClassifier(nn.Module):
     Written as one nn.Linear layer, like L10_Neural Networks (ctd).pdf p.29.
     Trained in train_baseline.py with cross-entropy + L2 weight decay.
 
-    REMOVED: the pruned decision tree and the LR + tree average.
-    Why: test links now contain only the headline, with every word containing
-    a digit removed (Ed post #187). On headline-only inputs the pruned tree
-    needed 463 nodes (more than the 255 we could store) and reached only 79.9%
-    test accuracy; averaging it with LR (83.5%) was worse than LR alone (85.9%).
+    Why logistic regression only: test links contain only the headline, with
+    every word containing a digit removed (Ed post #187). On these inputs a
+    pruned decision tree needed 463 nodes and reached only 79.9% test accuracy,
+    and averaging it with LR (83.5%) was worse than LR alone (85.9%).
     """
 
     def __init__(self):
@@ -177,17 +156,7 @@ class NewsClassifier(nn.Module):
         # Logistic regression = one linear layer, 2 outputs (logits)
         self.linear = nn.Linear(NUM_BUCKETS, 2)
 
-        # REMOVED: sub-model 2, the decision tree stored as "buffers".
-        # # A buffer is a tensor that is saved in state_dict (so in model.pt)
-        # # but is not trained by gradient descent.
-        # # Default = a single leaf that says 50/50, i.e. "no opinion".
-        # self.register_buffer("tree_feature", torch.zeros(MAX_TREE_NODES, dtype=torch.long))
-        # self.register_buffer("tree_threshold", torch.zeros(MAX_TREE_NODES))
-        # self.register_buffer("tree_left", -torch.ones(MAX_TREE_NODES, dtype=torch.long))
-        # self.register_buffer("tree_right", -torch.ones(MAX_TREE_NODES, dtype=torch.long))
-        # self.register_buffer("tree_prob", torch.full((MAX_TREE_NODES, 2), 0.5))
-
-    def forward(self, counts: torch.Tensor) -> torch.Tensor:
+    def forward(self, counts):
         """Logistic regression scores (logits), shape (N, 2).
 
         Like L10 p.29 we return logits, not probabilities: F.cross_entropy
@@ -195,36 +164,12 @@ class NewsClassifier(nn.Module):
         """
         return self.linear(counts)
 
-    def lr_probs(self, counts: torch.Tensor) -> torch.Tensor:
+    def lr_probs(self, counts):
         """Logistic regression probabilities, shape (N, 2) (L10 p.31: softmax of the logits)."""
         return F.softmax(self.forward(counts), dim=1)
 
-    # REMOVED: decision tree prediction and the LR + tree average.
-    # def tree_probs(self, counts: torch.Tensor) -> torch.Tensor:
-    #     """Decision tree probabilities, shape (N, 2).
-    #
-    #     For each example, start at the root (node 0) and follow the questions
-    #     down to a leaf, then read that leaf's class probabilities.
-    #     """
-    #     probs = torch.zeros(counts.shape[0], 2)
-    #     for i in range(counts.shape[0]):
-    #         node = 0
-    #         # keep going down until we reach a leaf (a leaf has no left child)
-    #         while self.tree_left[node].item() != -1:
-    #             feature = self.tree_feature[node].item()
-    #             if counts[i, feature].item() <= self.tree_threshold[node].item():
-    #                 node = self.tree_left[node].item()
-    #             else:
-    #                 node = self.tree_right[node].item()
-    #         probs[i] = self.tree_prob[node]
-    #     return probs
-    #
-    # def ensemble_probs(self, counts: torch.Tensor) -> torch.Tensor:
-    #     """Average of the two sub-models' probabilities, shape (N, 2)."""
-    #     return (self.lr_probs(counts) + self.tree_probs(counts)) / 2
-
     @torch.no_grad()
-    def predict(self, texts: Iterable[str]) -> List[str]:
+    def predict(self, texts):
         """Called by the leaderboard with a batch of texts from prepare_data.
 
         Returns the label strings "FoxNews" / "NBC" directly, so the result does
@@ -233,8 +178,6 @@ class NewsClassifier(nn.Module):
         self.eval()  # L10 p.31: switch to inference mode before predicting
         texts_list = list(texts)
         counts = texts_to_counts(texts_list, self.num_buckets)
-        # ORIGINAL: probs = self.ensemble_probs(counts)
-        # NEW: logistic regression only
         probs = self.lr_probs(counts)
         pred_ids = torch.argmax(probs, dim=1).tolist()
 
@@ -244,5 +187,5 @@ class NewsClassifier(nn.Module):
         return preds
 
 
-def get_model() -> NewsClassifier:
+def get_model():
     return NewsClassifier()
