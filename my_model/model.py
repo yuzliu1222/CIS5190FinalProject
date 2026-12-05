@@ -9,9 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-# ---------------------------------------------------------------------------
-# Constants shared by the model and the training script
-# ---------------------------------------------------------------------------
+# some constants
 # Class order used everywhere: index 0 = FoxNews, index 1 = NBC.
 CLASS_NAMES = ["FoxNews", "NBC"]
 # Number of hash buckets = length of the bag-of-words vector (same as the baseline).
@@ -33,18 +31,7 @@ def _hash_token(token: str, mod: int) -> int:
 
 
 def texts_to_bucket_ids(texts, num_buckets=NUM_BUCKETS):
-    """Tokenize each text and hash every token to a bucket number.
-
-    Uses the baseline's tokenizer and hashing trick (tested baseline/model.py,
-    _simple_tokenize and _hash_token), so no vocabulary has to be stored.
-
-    Args:
-        texts: list of N strings (the output of preprocess.prepare_data)
-        num_buckets: number of hash buckets
-
-    Returns:
-        id_lists: list of N lists; id_lists[i] holds the bucket of each token of text i
-    """
+    # Tokenize each text and hash every token to a bucket number.
     id_lists = []
     for text in texts:
         ids = []
@@ -55,19 +42,7 @@ def texts_to_bucket_ids(texts, num_buckets=NUM_BUCKETS):
 
 
 def bucket_ids_to_counts(id_lists, num_buckets=NUM_BUCKETS):
-    """Build the bag-of-words count vectors from bucket ids.
-
-    Entry [i, j] = how many tokens of text i fall into bucket j. This is the
-    bag-of-words feature map: "number of occurrences of word in the document"
-    (L20_Natural Language Processing Part 2.pdf p.5-6).
-
-    Args:
-        id_lists: output of texts_to_bucket_ids
-        num_buckets: length of each count vector
-
-    Returns:
-        counts: torch.Tensor of shape (N, num_buckets)
-    """
+    # Build the bag-of-words count vectors from bucket ids
     counts = torch.zeros(len(id_lists), num_buckets)
     for i in range(len(id_lists)):
         for j in id_lists[i]:
@@ -76,24 +51,15 @@ def bucket_ids_to_counts(id_lists, num_buckets=NUM_BUCKETS):
 
 
 def texts_to_counts(texts, num_buckets=NUM_BUCKETS):
-    """Texts -> bag-of-words count vectors, shape (N, num_buckets)."""
+    # Texts -> bag-of-words count vectors, shape (N, num_buckets)
     id_lists = texts_to_bucket_ids(texts, num_buckets)
     return bucket_ids_to_counts(id_lists, num_buckets)
 
 
 class HashedTextClassifier(nn.Module):
     """
-    The course baseline model, unchanged.
-    It is not the submitted model; train_baseline.py retrains it on the same
-    data split so we can compare our model against it.
-
-    Simple neural baseline:
-    - Tokenization: regex-based
-    - Vocab: hashing trick to a fixed bucket size (no stored vocab needed)
-    - Architecture: EmbeddingBag -> ReLU -> Linear(num_classes=2)
-    - Predicts class indices (e.g., 0/1)
-
-    This module implements `predict(batch_of_texts)` for leaderboard compatibility.
+    train_baseline.py retrains it on the same dataset
+    We use it to compare with our submitted logistic regression model
     """
 
     def __init__(self, num_buckets: int = 50000, embed_dim: int = 128, hidden_dim: int = 128, num_classes: int = 2):
@@ -134,20 +100,7 @@ class HashedTextClassifier(nn.Module):
 
 
 class NewsClassifier(nn.Module):
-    """Submitted model: logistic regression on bag-of-words counts.
-
-    Logistic regression (L07_Logistic Regression.pdf p.13; for 2 classes we
-    use the softmax form, L08_Logistic Regression+Logistic Regression.pdf p.7):
-        p(class | x) = softmax(W x + b)
-    where x is the bag-of-words count vector of the headline (texts_to_counts).
-    Written as one nn.Linear layer, like L10_Neural Networks (ctd).pdf p.29.
-    Trained in train_baseline.py with cross-entropy + L2 weight decay.
-
-    Why logistic regression only: test links contain only the headline, with
-    every word containing a digit removed (Ed post #187). On these inputs a
-    pruned decision tree needed 463 nodes and reached only 79.9% test accuracy,
-    and averaging it with LR (83.5%) was worse than LR alone (85.9%).
-    """
+    # Submitted model: logistic regression on bag-of-words counts
 
     def __init__(self):
         super().__init__()
@@ -157,25 +110,16 @@ class NewsClassifier(nn.Module):
         self.linear = nn.Linear(NUM_BUCKETS, 2)
 
     def forward(self, counts):
-        """Logistic regression scores (logits), shape (N, 2).
-
-        Like L10 p.29 we return logits, not probabilities: F.cross_entropy
-        applies the softmax itself during training.
-        """
+        # Logistic regression scores (logits), shape (N, 2)
         return self.linear(counts)
 
     def lr_probs(self, counts):
-        """Logistic regression probabilities, shape (N, 2) (L10 p.31: softmax of the logits)."""
+        # Logistic regression probabilities, shape (N, 2)
         return F.softmax(self.forward(counts), dim=1)
 
     @torch.no_grad()
     def predict(self, texts):
-        """Called by the leaderboard with a batch of texts from prepare_data.
-
-        Returns the label strings "FoxNews" / "NBC" directly, so the result does
-        not depend on the evaluator guessing which number means which outlet.
-        """
-        self.eval()  # L10 p.31: switch to inference mode before predicting
+        self.eval()
         texts_list = list(texts)
         counts = texts_to_counts(texts_list, self.num_buckets)
         probs = self.lr_probs(counts)
